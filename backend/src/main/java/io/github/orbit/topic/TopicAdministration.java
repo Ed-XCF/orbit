@@ -40,8 +40,6 @@ class TopicAdministration {
   record Activation(
       @Positive long version, @NotNull Boolean enabled, @PositiveOrZero Long revision) {}
 
-  record Membership(@NotBlank @Size(max = 128) String userId, @NotNull Boolean enabled) {}
-
   @Transactional(rollbackFor = Exception.class)
   public void create(String topic, Release release) {
     release.selfCheck();
@@ -130,11 +128,5 @@ class TopicAdministration {
         != 1)
       throw new ServiceException(
           activation.revision() == null ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT);
-  }
-
-  @Transactional(rollbackFor = Exception.class)
-  public void membership(String topic, Membership membership) {
-    if (topics.membership(topic, membership.userId(), membership.enabled()) != 1)
-      throw new ServiceException(HttpStatus.NOT_FOUND);
   }
 }

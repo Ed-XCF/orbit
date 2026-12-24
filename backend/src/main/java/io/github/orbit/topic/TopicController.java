@@ -83,11 +83,4 @@ class TopicController {
       @Valid @RequestBody TopicAdministration.Activation activation) {
     service.activate(topic, activation);
   }
-
-  @PostMapping("/{topic}/members")
-  void membership(
-      @PathVariable @Pattern(regexp = TOPIC) String topic,
-      @Valid @RequestBody TopicAdministration.Membership membership) {
-    service.membership(topic, membership);
-  }
 }

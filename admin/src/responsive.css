@@ -237,12 +237,10 @@
     gap: 6px;
     font-size: 13px;
   }
-  .catalog a,
-  .members > div {
+  .catalog a {
     padding: 13px;
     gap: 10px;
   }
-  .catalog a > span:nth-child(3),
   .catalog a > svg {
     display: none;
   }
@@ -283,13 +281,9 @@
   fieldset {
     padding: 20px 19px;
   }
-  .list.members {
-    font-size: 13px;
-  }
 }
 @media (max-width: 540px) {
   .env,
-  .tabs .num,
   .tabs svg {
     display: none;
   }

@@ -3,9 +3,6 @@ CREATE TABLE orbit_topic (
  topic_id text PRIMARY KEY, engine text NOT NULL, policy_version bigint NOT NULL DEFAULT 1,
  enabled boolean NOT NULL DEFAULT true, block_output boolean NOT NULL DEFAULT false
 );
-CREATE TABLE orbit_member (
- topic_id text REFERENCES orbit_topic, user_id text, PRIMARY KEY(topic_id,user_id)
-);
 CREATE TABLE orbit_session (
  session_id text PRIMARY KEY, topic_id text NOT NULL REFERENCES orbit_topic,
  user_id text NOT NULL, engine text NOT NULL, sandbox_id text UNIQUE,

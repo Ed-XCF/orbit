@@ -76,9 +76,8 @@ class RunTransitions {
     }
     if (box == null) {
       box = session.binding();
-      var policy = decision.current();
-      bindings.bind(
-          run.sessionId(), box, run.policyVersion(), run.guardVersion(), policy.memoryVersion());
+      long memoryVersion = topics.memoryVersion(session.topicId(), session.userId());
+      bindings.bind(run.sessionId(), box, run.policyVersion(), run.guardVersion(), memoryVersion);
       bindings.createBinding(
           run.sessionId(), box, run.policyVersion(), run.guardVersion(), decision.pinned().image());
     }
@@ -195,7 +194,7 @@ class RunTransitions {
 
   Review inspect(Run run, SessionService.Session session, SnapshotStore.Snapshot snapshot) {
     var rules = guards.current(false);
-    var policy = topics.lookup(session.topicId(), session.userId(), false);
+    var policy = topics.lookup(session.topicId(), false);
     String output = snapshot.output();
     Run.Rule reason = null;
     if (run.engineResult() != Engine.Result.COMPLETED) reason = Run.Rule.INTERRUPTED;
@@ -230,7 +229,7 @@ class RunTransitions {
   public void finish(Run run, SnapshotStore.Upload upload, Review review) {
     var session = sessions.session(run.sessionId(), true);
     if (!run.matches(session) || !sessions.find(run.runId(), true).equals(run)) return;
-    var policy = topics.lookup(session.topicId(), session.userId(), true);
+    var policy = topics.lookup(session.topicId(), true);
     var rules = guards.current(true);
     // Recheck the exact policy snapshot under lock. On change the next poll
     // evaluates the uploaded manifest again without re-running the instruction.

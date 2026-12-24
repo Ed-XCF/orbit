@@ -69,18 +69,13 @@ class TopicCatalog {
       Long activeVersion,
       Long observeVersion,
       boolean hasDraft,
-      long revision,
-      long memberCount) {}
+      long revision) {}
 
   record Listing(List<Summary> topics) {}
 
   record Version(long version, String name, String image, boolean observe, Instant createdAt) {}
 
-  record View(
-      Summary topic,
-      Configuration configuration,
-      List<Version> versions,
-      List<TopicAdministration.Membership> members) {}
+  record View(Summary topic, Configuration configuration, List<Version> versions) {}
 
   record Configuration(
       @NotBlank @Size(max = 96) String name,
@@ -130,7 +125,7 @@ class TopicCatalog {
         summary.hasDraft()
             ? draft(topic, summary.revision())
             : release(topic, summary.activeVersion());
-    return new View(summary, config, topics.versions(topic), topics.members(topic));
+    return new View(summary, config, topics.versions(topic));
   }
 
   private Summary summary(String topic) {

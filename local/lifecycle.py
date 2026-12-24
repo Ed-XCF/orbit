@@ -75,7 +75,7 @@ def memory_policy(root):
         assert "run.completed" in call(f"/runs/{task}/events/stream", user=user)
         return json.loads((root / box_of(task) / "session.json").read_text())["memory"]
 
-    assert tag not in memory("finance", "bob")
+    assert tag not in memory("finance", "erp-new-user")
     assert tag not in memory("contracts", "alice")
     assert tag in memory("finance", "alice")
     sql(
@@ -159,7 +159,6 @@ def policy_switch(root):
         call(topic + "/active", {"version": version, "enabled": True}, token=ADMIN)
 
     activate(1)
-    call(topic + "/members", {"user_id": "alice", "enabled": True}, token=ADMIN)
     session = call("/sessions", {"topic_id": "approve"}, expected=201)["session_id"]
     pause = root / "pause"
     pause.touch()

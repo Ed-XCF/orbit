@@ -44,9 +44,6 @@
 .catalog small {
   font-family: "SFMono-Regular", Consolas, monospace;
 }
-.members .text {
-  width: 65px;
-}
 .filters {
   display: inline-flex;
   align-items: center;

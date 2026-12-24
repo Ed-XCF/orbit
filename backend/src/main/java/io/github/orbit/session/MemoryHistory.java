@@ -26,10 +26,11 @@ public class MemoryHistory implements MemorySource {
         || run.delivery() == Run.Delivery.BLOCKED
         || !run.inputText().matches("^(记住：|我偏好|我的工作习惯是|我的业务背景是).+")) return Optional.empty();
     var s = sessions.session(run.sessionId(), false);
+    // Hold the topic and global rules through publication in the listener transaction.
+    var current = topics.lookup(s.topicId(), true);
     var rules = guards.current(true);
     String text = run.inputText().replaceFirst("^记住：", "").strip();
-    return topics
-        .lookup(s.topicId(), s.userId(), false)
+    return current
         .filter(policy -> safe(policy, rules, text))
         .map(policy -> new Preference(s.topicId(), s.userId(), text));
   }

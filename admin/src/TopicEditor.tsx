@@ -16,27 +16,23 @@ import {
   Send,
   ShieldCheck,
   SlidersHorizontal,
-  UserPlus,
-  Users,
 } from "lucide-react"
 import type { Api } from "./api"
 import { changes, images, type Config, type Policies, type Version, type View } from "./model"
-import { Dialog, Empty, Field, Problem, SearchField, Status, TopicIcon, message } from "./ui"
+import { Dialog, Empty, Field, Problem, Status, TopicIcon, message } from "./ui"
 import { ResourcePanel } from "./ResourcePanel"
 
 type Actions = { api: Api; reload: () => Promise<void>; notify: (text: string) => void }
 type Props = Actions & { detail: View; live: Config | null; policies: Policies }
-type Modal =
-  "info" | "publish" | "history" | "settings" | "rules" | "discard" | "toggle" | "invite" | "stop"
+type Modal = "info" | "publish" | "history" | "settings" | "rules" | "discard" | "toggle" | "stop"
 const tabs = {
   resources: [Layers, "资源配置"],
-  members: [Users, "成员管理"],
   settings: [SlidersHorizontal, "运行设置"],
   rules: [ShieldCheck, "主题护栏"],
 } as const
 
 export function TopicEditor({ detail, live, api, reload, notify, policies }: Props) {
-  const { topic, configuration: cfg, members } = detail
+  const { topic, configuration: cfg } = detail
   const {
     topic_id: id,
     active_version: active,
@@ -47,12 +43,9 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
   } = topic
   const [tab, setTab] = useState<keyof typeof tabs>("resources")
   const [modal, open] = useState<Modal | null>(null)
-  const [user, selectUser] = useState<{ user_id: string; enabled: boolean } | null>(null)
   const [restore, setRestore] = useState<Version | null>(null)
-  const [filter, setFilter] = useState("")
   const close = () => {
     open(null)
-    selectUser(null)
     setRestore(null)
   }
   async function run(action: Promise<void>, text: string) {
@@ -64,7 +57,6 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
   const currentRule = policies.versions.find((p) => p.version === policies.active_version)!
   const audiences = currentRule.audiences
   const excluded = cfg.resources.servers.filter((s) => !audiences.includes(s.audience))
-  const visible = members.filter((m) => m.user_id.toLowerCase().includes(filter.toLowerCase()))
   return (
     <>
       <div className="heading">
@@ -105,7 +97,6 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
             <button key={k} aria-current={tab === k ? "page" : undefined} onClick={() => setTab(k)}>
               <Icon />
               {text}
-              {k === "members" && <span className="num">{topic.member_count}</span>}
             </button>
           )
         })}
@@ -131,39 +122,6 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
       )}
       {tab === "resources" && (
         <ResourcePanel config={cfg} live={live} save={save} audiences={audiences} />
-      )}
-      {tab === "members" && (
-        <>
-          <div className="section-title">
-            <div>
-              <h2>成员管理</h2>
-              <p>成员与企业用户 ID 关联，授权和停用立即生效。</p>
-            </div>
-            <button className="btn primary" onClick={() => open("invite")}>
-              <UserPlus />
-              添加成员
-            </button>
-          </div>
-          <div className="toolbar">
-            <SearchField value={filter} onChange={setFilter} placeholder="搜索用户 ID" />
-          </div>
-          <div className="list members">
-            {visible.map((m) => (
-              <div key={m.user_id}>
-                <span className="avatar">{m.user_id[0].toUpperCase()}</span>
-                <strong className="grow">{m.user_id}</strong>
-                <span className={"badge " + (m.enabled ? "green" : "gray")}>
-                  <i />
-                  {m.enabled ? "已授权" : "已停用"}
-                </span>
-                <button className="text" onClick={() => selectUser(m)}>
-                  {m.enabled ? "停用" : "恢复授权"}
-                </button>
-              </div>
-            ))}
-            {!visible.length && <Empty>{filter ? "未找到匹配成员" : "还未授权任何成员"}</Empty>}
-          </div>
-        </>
       )}
       {tab === "settings" && (
         <>
@@ -282,36 +240,9 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
           <p>
             {restore.observe
               ? "只观察该版本的护栏，保留当前生效配置。"
-              : "将主题资源和护栏切换到 v" +
-                restore.version +
-                "，结束当前观察。成员名单和启停状态保持不变。"}
+              : "将主题资源和护栏切换到 v" + restore.version + "，结束当前观察。主题启停状态保持不变。"}
           </p>
           {draft && <div className="hint">已保存的草稿会保留，编辑页继续显示草稿内容。</div>}
-        </Dialog>
-      )}
-      {modal === "invite" && (
-        <Invite
-          close={close}
-          existing={members.filter((m) => m.enabled).map((m) => m.user_id)}
-          save={(name) => run(api.member(id, name, true), "已授权 " + name)}
-        />
-      )}
-      {user && (
-        <Dialog
-          title={user.enabled ? "停用成员" : "恢复授权"}
-          close={close}
-          submit={user.enabled ? "确认停用" : "恢复授权"}
-          danger={user.enabled}
-          save={() =>
-            run(api.member(id, user.user_id, !user.enabled), user.enabled ? "已停用成员" : "已恢复授权")
-          }
-        >
-          <p>
-            {user.user_id}{" "}
-            {user.enabled
-              ? "将立即失去本主题的访问权限，包括历史会话和文件。"
-              : "将重新获得本主题的访问权限。"}
-          </p>
         </Dialog>
       )}
       {modal === "discard" && (
@@ -352,45 +283,12 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
         >
           <p>
             {enabled
-              ? "所有成员将立即失去本主题的访问权限，历史数据仍会保存。"
-              : "恢复本主题的成员访问权限，生效版本为 v" + active + "。"}
+              ? "停用期间，业务系统无法使用本主题。正在执行的任务会在检查到停用状态时停止，历史数据仍会保留。"
+              : "业务系统可再次使用本主题，生效版本为 v" + active + "。"}
           </p>
         </Dialog>
       )}
     </>
-  )
-}
-
-function Invite({
-  close,
-  save,
-  existing,
-}: {
-  close: () => void
-  save: (id: string) => Promise<void>
-  existing: string[]
-}) {
-  const [id, setId] = useState("")
-  return (
-    <Dialog
-      title="添加成员"
-      submit="确认授权"
-      close={close}
-      save={() => {
-        if (!id.trim() || existing.includes(id.trim())) throw new Error("请填写尚未授权的用户 ID。")
-        return save(id.trim())
-      }}
-    >
-      <Field
-        label="企业用户 ID"
-        placeholder="输入企业目录中的用户 ID"
-        maxLength={128}
-        required
-        value={id}
-        onChange={(e) => setId(e.target.value)}
-        hint="本地模拟按 ID 授权，不查询真实企业目录。"
-      />
-    </Dialog>
   )
 }
 
@@ -541,7 +439,7 @@ function Publish({
           <div className="hint">
             {observing
               ? "只记录新护栏的命中情况。资源和设置继续使用当前版本，稍后可从版本记录恢复为草稿再发布。"
-              : "资源和设置会在新任务中加载。收紧授权可能会中止不再允许的任务，成员权限保持不变。"}
+              : "新任务将使用此版本的资源和设置。收紧工具权限可能会中止正在执行的任务。"}
           </div>
           {live && (
             <label className="check">

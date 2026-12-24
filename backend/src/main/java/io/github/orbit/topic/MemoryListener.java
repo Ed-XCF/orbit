@@ -17,10 +17,8 @@ class MemoryListener {
     history
         .extract(event.runId())
         .ifPresent(
-            preference -> {
-              if (topics.lockMemoryOwner(preference.topicId(), preference.userId()).isPresent())
+            preference ->
                 topics.publish(
-                    preference.topicId(), preference.userId(), event.runId(), preference.text());
-            });
+                    preference.topicId(), preference.userId(), event.runId(), preference.text()));
   }
 }

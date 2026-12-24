@@ -351,7 +351,6 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
                       <strong>{t.name}</strong>
                       <small>{t.topic_id}</small>
                     </div>
-                    <span>{t.member_count} 位成员</span>
                     <Status topic={t} />
                     <ChevronRight size={17} />
                   </a>
@@ -427,7 +426,7 @@ function CreateTopic({
           onChange={(e) => set({ ...cfg, description: e.target.value })}
         />
       </label>
-      <div className="hint">主题将保存为草稿。配置资源、添加成员并发布后，成员即可开始使用。</div>
+      <div className="hint">主题将保存为草稿。发布并启用后，业务系统即可使用此主题。</div>
     </Dialog>
   )
 }

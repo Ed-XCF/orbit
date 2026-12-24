@@ -34,6 +34,11 @@ try {
   assert.match(response.headers()["content-security-policy"], /frame-ancestors 'none'/)
   await login()
   await text("核对发票")
+  assert.deepEqual(await page.locator("nav.tabs button").allTextContents(), [
+    "资源配置",
+    "运行设置",
+    "主题护栏",
+  ])
   await click("新建主题")
   await input("主题名称").fill("采购管理")
   await page.getByLabel(/^主题 ID/).fill("buying")
@@ -68,11 +73,6 @@ try {
   await page.reload()
   await login()
   await text("采购核验")
-  await page.getByRole("button", { name: /^成员管理/ }).click()
-  await click("添加成员")
-  await page.getByLabel(/企业用户 ID/).fill("jane")
-  await submit("确认授权")
-  await text("jane")
   await click("运行设置")
   await click("编辑设置")
   await input("并发任务上限").fill("4")
@@ -124,7 +124,7 @@ try {
   await text("管理员登录")
   assert.deepEqual(errors, [])
   console.log(
-    "PASS: packaged UI, resources, draft reload, members, publish, rollback, global guardrails, mobile, logout",
+    "PASS: packaged UI, resources, draft reload, publish, rollback, global guardrails, mobile, logout",
   )
 } finally {
   await browser.close()

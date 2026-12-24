@@ -115,13 +115,14 @@ def simultaneous_nodes(root, peer):
     )
 
 
-def revoke_while_running(root, peer):
+def disable_topic_while_running(root, peer):
+    topic = "/admin/topics/finance"
+    version = call(topic, token=ADMIN)["topic"]["active_version"]
     session = call("/sessions", {"topic_id": "finance"}, expected=201)["session_id"]
     pause = root / "pause"
     pause.touch()
-    member = "/admin/topics/finance/members"
     try:
-        run = submit(session, "撤权")
+        run = submit(session, "停用主题")
         wait_sql(f"select status from orbit_run where run_id='{run}'", "RUNNING")
         stream = f"/runs/{run}/events/stream"
         with urlopen(
@@ -132,7 +133,12 @@ def revoke_while_running(root, peer):
             timeout=5,
         ) as response:
             assert response.readline() == b"id: 1\n"
-            call(member, {"user_id": "alice", "enabled": False}, base=peer, token=ADMIN)
+            call(
+                topic + "/active",
+                {"version": version, "enabled": False},
+                base=peer,
+                token=ADMIN,
+            )
             assert b"message.delta" not in response.read()
         call(stream, expected=403)
         call(f"/runs/{run}/artifacts/report", expected=403)
@@ -140,8 +146,8 @@ def revoke_while_running(root, peer):
         assert starts(root, run) == 1
     finally:
         pause.unlink()
-        call(member, {"user_id": "alice", "enabled": True}, token=ADMIN)
-    print("PASS: revoked live subscription, download and automatic stop")
+        call(topic + "/active", {"version": version, "enabled": True}, token=ADMIN)
+    print("PASS: disabling topic stops live subscription, downloads and active task")
 
 
 def stale_preparation(root, peer):

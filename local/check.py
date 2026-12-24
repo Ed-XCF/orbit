@@ -11,7 +11,7 @@ from console_check import console
 from lifecycle import audit, memory_policy, platform, policy_switch
 from races import (
     cancellation_in_flight,
-    revoke_while_running,
+    disable_topic_while_running,
     simultaneous_nodes,
     stale_preparation,
 )
@@ -83,7 +83,6 @@ def administration():
     }
     call(topic + "/releases", release, token=ADMIN, expected=201)
     call(topic + "/active", {"version": 1, "enabled": True}, token=ADMIN)
-    call(topic + "/members", {"user_id": "alice", "enabled": True}, token=ADMIN)
     session = call("/sessions", {"topic_id": "review"}, expected=201)["session_id"]
     path = "/sessions/" + session + "/runs"
     call(path, {"input": "主题禁止"}, key="topic", expected=422)
@@ -109,11 +108,12 @@ def administration():
     )
     call(policies + "/active", {"version": 2}, token=ADMIN)
     assert "**** 1234" in call(stream)
-    call(topic + "/members", {"user_id": "alice", "enabled": False}, token=ADMIN)
+    call(topic + "/active", {"version": 1, "enabled": False}, token=ADMIN)
+    call("/sessions", {"topic_id": "review"}, user="new-user", expected=403)
     for resource in (stream, "/runs/" + run + "/artifacts/report"):
         call(resource, expected=403)
     print(
-        "PASS: admin credentials, immutable releases, policy preview, observation, publish, rollback, revocation"
+        "PASS: admin credentials, immutable releases, policy preview, observation, publish, rollback, disabled topic"
     )
 
 
@@ -483,7 +483,7 @@ if __name__ == "__main__":
                 wait_for(peer + "/actuator/health", processes[-1])
                 stale_preparation(cloud, peer)
                 simultaneous_nodes(cloud, peer)
-                revoke_while_running(cloud, peer)
+                disable_topic_while_running(cloud, peer)
         finally:
             for process in reversed(processes):
                 if process.poll() is None:

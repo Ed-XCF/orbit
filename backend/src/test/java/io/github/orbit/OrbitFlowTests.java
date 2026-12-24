@@ -124,9 +124,22 @@ class OrbitFlowTests {
   }
 
   @Test
-  void untrustedBackendCannotImpersonateMember() throws Exception {
+  void untrustedBackendCannotImpersonateUser() throws Exception {
     assertThat(call("/sessions", "{\"topic_id\":\"finance\"}", null, "forged", null).statusCode())
         .isEqualTo(401);
+  }
+
+  @Test
+  void firstRequestFromBusinessUserNeedsNoProvisioning() throws Exception {
+    String user = "erp-" + UUID.randomUUID();
+    var created = call("/sessions", "{\"topic_id\":\"finance\"}", null, user, null);
+    assertThat(created.statusCode()).isEqualTo(201);
+    String session = json.readTree(created.body()).get("session_id").asString();
+    String path = "/sessions/" + session + "/runs";
+    assertThat(call(path, input, "start", "bob", null).statusCode()).isEqualTo(404);
+    assertThat(call(path, input, "start", user, null).statusCode()).isEqualTo(202);
+    assertThat(call("/sessions", "{\"topic_id\":\"missing\"}", null, user, null).statusCode())
+        .isEqualTo(403);
   }
 
   String open() throws Exception {
@@ -266,7 +279,8 @@ class OrbitFlowTests {
   }
 
   @Test
-  void concurrentWorkersAndRevocation(@Autowired ApplicationContext context) throws Exception {
+  void concurrentWorkersAndTopicDisablement(@Autowired ApplicationContext context)
+      throws Exception {
     var db = context.getBean(JdbcClient.class);
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
@@ -311,13 +325,13 @@ class OrbitFlowTests {
       assertThat(call(stream, null, null, "alice", null).body())
           .contains("内容已拦截")
           .doesNotContain("**** 1234");
-      db.sql("delete from orbit_member where topic_id='finance' and user_id='alice'").update();
+      db.sql("update orbit_topic set enabled=false where topic_id='finance'").update();
       assertThat(call(stream, null, null, "alice", null).statusCode()).isEqualTo(403);
       assertThat(call("/runs/" + id, null, null, "alice", null).statusCode()).isEqualTo(403);
     } finally {
-      db.sql("insert into orbit_member values('finance','alice') on conflict do nothing").update();
       db.sql(
-              "update orbit_topic set block_output=false,policy_version=policy_version+1 where"
+              "update orbit_topic set"
+                  + " enabled=true,block_output=false,policy_version=policy_version+1 where"
                   + " topic_id='finance'")
           .update();
     }
@@ -356,18 +370,18 @@ class OrbitFlowTests {
   }
 
   @Test
-  void revokeDuringSaving(@Autowired ApplicationContext context) throws Exception {
+  void disableTopicDuringSaving(@Autowired ApplicationContext context) throws Exception {
     var db = context.getBean(JdbcClient.class);
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
         json.readTree(
-                call("/sessions/" + session + "/runs", input, "revoked", "alice", null).body())
+                call("/sessions/" + session + "/runs", input, "disable", "alice", null).body())
             .get("run_id")
             .asString();
     for (int i = 0; i < 4; i++) worker.run();
     assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
-    db.sql("delete from orbit_member where user_id='alice'").update();
+    db.sql("update orbit_topic set enabled=false where topic_id='finance'").update();
     try {
       worker.run();
       assertThat(
@@ -377,7 +391,7 @@ class OrbitFlowTests {
                   .single())
           .isEqualTo("COMPLETED");
     } finally {
-      db.sql("insert into orbit_member values('finance','alice')").update();
+      db.sql("update orbit_topic set enabled=true where topic_id='finance'").update();
     }
     assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("BLOCKED");
     assertThat(call("/runs/" + id + "/artifacts/report", null, null, "alice", null).statusCode())

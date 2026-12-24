@@ -23,7 +23,6 @@ CREATE TABLE orbit_guard (
 );
 INSERT INTO orbit_guard(id,active_version) VALUES(1,1);
 ALTER TABLE orbit_topic ADD COLUMN observe_version bigint;
-ALTER TABLE orbit_member ADD COLUMN enabled boolean NOT NULL DEFAULT true;
 ALTER TABLE orbit_release
  ADD COLUMN max_active integer NOT NULL DEFAULT 32 CHECK(max_active>0),
  ADD COLUMN max_bytes bigint NOT NULL DEFAULT 8388608 CHECK(max_bytes BETWEEN 1 AND 8388608);

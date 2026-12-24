@@ -581,8 +581,7 @@ aside .search input:not([type="checkbox"]) {
   padding: 36px clamp(25px, 4%, 62px) 65px;
 }
 .heading,
-.section-title,
-.toolbar {
+.section-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -649,9 +648,6 @@ aside .search input:not([type="checkbox"]) {
 }
 .section-title .search {
   width: 214px;
-}
-.toolbar {
-  margin-bottom: 18px;
 }
 .banner,
 .hint,

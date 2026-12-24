@@ -10,9 +10,10 @@ def console(cloud):
     call(path, expected=401)
     catalog = call(path, token=ADMIN)["topics"]
     finance = next(item for item in catalog if item["topic_id"] == "finance")
-    assert finance["member_count"] == 2 and finance["active_version"] == 1
+    assert finance["active_version"] == 1 and "member_count" not in finance
     detail = call(path + "/finance", token=ADMIN)
-    assert {m["user_id"] for m in detail["members"]} == {"alice", "bob"}
+    assert "members" not in detail and detail["topic"] == finance
+    call(path + "/finance/members", {}, token=ADMIN, expected=404)
     assert (
         detail["configuration"]["resources"]["skills"][0]["files"]["SKILL.md"]
         == "核对发票"
@@ -26,7 +27,7 @@ def console(cloud):
     call("/admin/policies", no_targets, token=ADMIN, expected=201)
     assert not call("/admin/policies/41/test", sample, token=ADMIN)["target_allowed"]
     assert call("/admin/policies", token=ADMIN)["versions"][0]["audiences"] == []
-    print("PASS: authenticated topic catalog, current configuration, members, policies")
+    print("PASS: authenticated topic catalog, current configuration and policies")
 
     topic = path + "/budget"
     cfg = detail["configuration"]
@@ -79,7 +80,6 @@ def console(cloud):
     saved = admin()
     assert saved["configuration"] == cfg and saved["topic"]["has_draft"]
     assert not saved["topic"]["enabled"] and saved["topic"]["active_version"] is None
-    admin("/members", {"user_id": "alice", "enabled": True})
     call("/sessions", {"topic_id": "budget"}, expected=403)
     publish = {
         "revision": saved["topic"]["revision"],

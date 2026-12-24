@@ -28,7 +28,6 @@ export type Topic = {
   observe_version: number | null
   has_draft: boolean
   revision: number
-  member_count: number
 }
 export type Version = {
   version: number
@@ -41,7 +40,6 @@ export type View = {
   topic: Topic
   configuration: Config
   versions: Version[]
-  members: { user_id: string; enabled: boolean }[]
 }
 export type Policy = Pick<Config, "deny_input" | "deny_output" | "max_bytes" | "max_active"> & {
   version: number

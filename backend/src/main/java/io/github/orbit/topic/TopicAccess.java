@@ -30,8 +30,7 @@ public class TopicAccess {
       String observeInput,
       String observeOutput,
       int maxActive,
-      long maxBytes,
-      long memoryVersion) {
+      long maxBytes) {
     public boolean retains(Resources prior) {
       return McpGrants.retained(prior, this);
     }
@@ -83,15 +82,19 @@ public class TopicAccess {
         : topics.resources(topic, version).orElseThrow();
   }
 
+  public long memoryVersion(String topic, String user) {
+    return topics.memoryVersion(topic, user);
+  }
+
   public List<String> memory(String topic, String user, long version) {
     return topics.memory(topic, user, version);
   }
 
-  public Policy require(String topic, String user, boolean lock) {
-    return lookup(topic, user, lock).orElseThrow(() -> new ServiceException(HttpStatus.FORBIDDEN));
+  public Policy require(String topic, boolean lock) {
+    return lookup(topic, lock).orElseThrow(() -> new ServiceException(HttpStatus.FORBIDDEN));
   }
 
-  public Optional<Policy> lookup(String topic, String user, boolean lock) {
-    return lock ? topics.lock(topic, user) : topics.read(topic, user);
+  public Optional<Policy> lookup(String topic, boolean lock) {
+    return lock ? topics.lock(topic) : topics.read(topic);
   }
 }

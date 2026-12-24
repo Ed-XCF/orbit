@@ -69,14 +69,6 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Modifying
   @Query(
       """
-      insert into orbit_member(topic_id,user_id,enabled) select topic_id,:user,:enabled from orbit_topic where topic_id=:topic
-      on conflict(topic_id,user_id) do update set enabled=excluded.enabled
-      """)
-  int membership(String topic, String user, boolean enabled);
-
-  @Modifying
-  @Query(
-      """
       update orbit_topic set draft_id=:key,draft_name=:name,draft_description=:description,revision=revision+1
       where topic_id=:topic and revision=:revision and engine='DSH_AGENT'
       """)
@@ -98,8 +90,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       """
       select t.topic_id,coalesce(t.draft_name,r.display_name,t.topic_id) as name,
         coalesce(t.draft_description,r.description,'') as description,t.engine,t.enabled,
-        r.version as active_version,t.observe_version,t.draft_id is not null as has_draft,t.revision,
-        (select count(*) from orbit_member m where m.topic_id=t.topic_id and m.enabled) as member_count
+        r.version as active_version,t.observe_version,t.draft_id is not null as has_draft,t.revision
       from orbit_topic t left join orbit_release r on t.topic_id=r.topic_id and t.policy_version=r.version and not r.observe
       where t.engine='DSH_AGENT'
       """;
@@ -127,27 +118,27 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       """)
   Optional<TopicCatalog.Stored> release(String topic, long version);
 
-  @Query(
-      "select user_id,enabled from orbit_member where topic_id=:topic order by enabled"
-          + " desc,user_id")
-  List<TopicAdministration.Membership> members(String topic);
-
   String ACCESS =
       """
-           select t.engine,t.policy_version,t.block_output,r.image,r.skills,r.audience,r.resources_id,r.mcp_grants,r.deny_input,r.deny_output,candidate.version as observe_version,
+      select t.engine,t.policy_version,t.block_output,r.image,r.skills,r.audience,r.resources_id,r.mcp_grants,
+        r.deny_input,r.deny_output,candidate.version as observe_version,
         candidate.deny_input as observe_input,candidate.deny_output as observe_output,
-      coalesce(r.max_active,32) as max_active,coalesce(r.max_bytes,8388608) as max_bytes,coalesce(mem.version,0) as memory_version from orbit_topic t
-           join orbit_member m using(topic_id)
-           left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version
+        coalesce(r.max_active,32) as max_active,coalesce(r.max_bytes,8388608) as max_bytes
+      from orbit_topic t
+      left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.observe
       left join orbit_release candidate on candidate.topic_id=t.topic_id and candidate.version=t.observe_version
-      left join lateral (select version from orbit_memory where topic_id=t.topic_id and user_id=m.user_id order by version desc limit 1) mem on true
-      where (t.engine='SIMULATOR' or r.version is not null) and t.topic_id=:topic and m.user_id=:user and m.enabled and t.enabled
+      where t.topic_id=:topic and t.enabled and (t.engine='SIMULATOR' or r.version is not null)
       """;
 
+  @Query(ACCESS)
+  Optional<TopicAccess.Policy> read(String topic);
+
+  @Query(ACCESS + " for share of t")
+  Optional<TopicAccess.Policy> lock(String topic);
+
   @Query(
-      "select user_id from orbit_member where topic_id=:topic and user_id=:user and enabled for no"
-          + " key update")
-  Optional<String> lockMemoryOwner(String topic, String user);
+      "select coalesce(max(version),0) from orbit_memory where topic_id=:topic and user_id=:user")
+  long memoryVersion(String topic, String user);
 
   @Query(
       """
@@ -161,22 +152,13 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
           + " topic_id=:topic and version=:version and not observe")
   Optional<TopicAccess.Resources> resources(String topic, long version);
 
-  @Query(ACCESS)
-  Optional<TopicAccess.Policy> read(String topic, String user);
-
+  // Assign versions in commit order for each user's memory, including the first entry.
   @Modifying
   @Query(
       """
       insert into orbit_memory(topic_id,user_id,source_run,preference)
-      select t.topic_id,m.user_id,:run,:text from orbit_topic t
-      join orbit_member m using(topic_id) join orbit_release r on t.topic_id=r.topic_id and t.policy_version=r.version
-      where t.topic_id=:topic and m.user_id=:user and m.enabled and t.enabled and not t.block_output
-      and (r.deny_input='' or strpos(:text,r.deny_input)=0)
-      and (r.deny_output='' or strpos(:text,r.deny_output)=0)
-      on conflict do nothing
+      select :topic,:user,:run,:text from pg_advisory_xact_lock(hashtext(:topic),hashtext(:user))
+      on conflict (source_run) do nothing
       """)
   void publish(String topic, String user, String run, String text);
-
-  @Query(ACCESS + " for share of t,m")
-  Optional<TopicAccess.Policy> lock(String topic, String user);
 }

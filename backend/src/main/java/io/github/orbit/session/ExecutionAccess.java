@@ -22,7 +22,7 @@ class ExecutionAccess {
   // Keep the admitted resource versions for this run. A revoked target, a newly
   // forbidden request or a tighter sandbox limit invalidates the current grant.
   Optional<Decision> evaluate(SessionService.Session session, Run run, boolean lock) {
-    var current = topics.lookup(session.topicId(), session.userId(), lock);
+    var current = topics.lookup(session.topicId(), lock);
     if (current.isEmpty()) return Optional.empty();
     var policy = current.get();
     var rules = guards.current(lock);

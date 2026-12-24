@@ -43,8 +43,6 @@ export function apiFor(token: string, onExpired: () => void) {
       request<void>(topic(id) + "/publish", { revision, enabled, observe }),
     activate: (id: string, version: number, enabled: boolean, revision: number) =>
       request<void>(topic(id) + "/active", { version, enabled, revision }),
-    member: (id: string, user_id: string, enabled: boolean) =>
-      request<void>(topic(id) + "/members", { user_id, enabled }),
     policies: () => request<Policies>("policies"),
     createPolicy: (policy: Policy) => request<void>("policies", policy),
     test: (version: number, sample: { input: string; output: string; audience: string }) =>

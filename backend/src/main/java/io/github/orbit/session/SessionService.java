@@ -46,6 +46,10 @@ class SessionService {
       return id("s");
     }
 
+    void requireOwner(String user) {
+      if (!userId.equals(user)) throw new ServiceException(NOT_FOUND);
+    }
+
     String binding() {
       return sandboxId == null ? id("box") : sandboxId;
     }
@@ -59,7 +63,7 @@ class SessionService {
 
   Run claim(IdentityController.Claim claim, boolean lock) {
     var session = session(claim.sessionId(), lock);
-    if (!session.userId().equals(claim.userId())) throw new ServiceException(NOT_FOUND);
+    session.requireOwner(claim.userId());
     if (!claim.sandboxId().equals(session.sandboxId()) || session.blockedReason() != null)
       throw new ServiceException(HttpStatus.FORBIDDEN);
     var run =
@@ -101,7 +105,7 @@ class SessionService {
 
   @Transactional(rollbackFor = Exception.class)
   public Created create(String user, String topic) {
-    var policy = topics.require(topic, user, true);
+    var policy = topics.require(topic, true);
     String session = Session.newId();
     sessions.create(session, user, topic, policy.engine());
     return new Created(session);
@@ -113,8 +117,8 @@ class SessionService {
   }
 
   Policy authorize(Session session, String user, boolean lock) {
-    if (!session.userId().equals(user)) throw new ServiceException(NOT_FOUND);
-    return topics.require(session.topicId(), user, lock);
+    session.requireOwner(user);
+    return topics.require(session.topicId(), lock);
   }
 
   @Transactional(rollbackFor = Exception.class)
