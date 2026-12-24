@@ -7,6 +7,19 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: orbit-ci
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    env:
+      ORBIT_DATABASE_URL: jdbc:postgresql://127.0.0.1:5432/postgres
+      ORBIT_DATABASE_USERNAME: postgres
+      ORBIT_DATABASE_PASSWORD: orbit-ci
+      ORBIT_INTEGRATION: 'true'
     defaults:
       run:
         working-directory: backend

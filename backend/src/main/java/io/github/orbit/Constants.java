@@ -8,6 +8,8 @@ public final class Constants {
     public static final String X_USER_ID = "X-User-Id";
     public static final String IDEMPOTENCY_KEY = "Idempotency-Key";
 
+    public static final String LAST_EVENT_ID = "Last-Event-ID";
+
     private Headers() {}
   }
 }

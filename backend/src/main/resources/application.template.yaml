@@ -42,3 +42,14 @@ springdoc:
     path: /api-docs
     resolve-schema-properties: true
     version: openapi_3_1
+
+---
+spring:
+  config:
+    activate:
+      on-profile: blackbox
+orbit:
+  service-token: ${ORBIT_SERVICE_TOKEN}
+  object-root: ${ORBIT_OBJECT_ROOT}
+  worker-enabled: true
+  poll-ms: 250

@@ -1,0 +1,414 @@
+package io.github.orbit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.orbit.sandbox.Engine;
+import io.github.orbit.sandbox.SimulationClock;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.assertj.core.api.Assertions;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.json.JsonMapper;
+
+@EnabledIfEnvironmentVariable(named = "ORBIT_INTEGRATION", matches = "true")
+@ActiveProfiles("blackbox")
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = {
+      "orbit.service-token=test-only-backend-credential-0000000000",
+      "orbit.worker-enabled=false"
+    })
+class OrbitFlowTests {
+  @LocalServerPort int port;
+  final HttpClient http = HttpClient.newHttpClient();
+  final JsonMapper json = new JsonMapper();
+
+  HttpResponse<String> call(String path, String body, String key, String user, String cursor)
+      throws Exception {
+    var request =
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .timeout(Duration.ofSeconds(6))
+            .header("X-User-Id", user)
+            .header("Content-Type", "application/json");
+    if (!user.equals("forged"))
+      request.header("Authorization", "Bearer test-only-backend-credential-0000000000");
+    if (key != null) request.header("Idempotency-Key", key);
+    if (cursor != null) request.header("Last-Event-ID", cursor);
+    if (body != null) request.POST(HttpRequest.BodyPublishers.ofString(body));
+    return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  @Test
+  void untrustedBackendCannotImpersonateMember() throws Exception {
+    assertThat(call("/sessions", "{\"topic_id\":\"finance\"}", null, "forged", null).statusCode())
+        .isEqualTo(401);
+  }
+
+  String open() throws Exception {
+    var result = call("/sessions", "{\"topic_id\":\"finance\"}", null, "alice", null);
+    assertThat(result.statusCode()).isEqualTo(201);
+    return json.readTree(result.body()).get("session_id").asString();
+  }
+
+  String input = "{\"input\":\"核对发票\"}";
+
+  @Test
+  void exclusiveAdmissionAndCancellation() throws Exception {
+    String path = "/sessions/" + open() + "/runs";
+    assertThat(call(path, input, null, "alice", null).statusCode()).isEqualTo(422);
+    assertThat(call(path, input, "a", "bob", null).statusCode()).isEqualTo(404);
+    assertThat(call(path, "{\"input\":\"password=secret\"}", "a", "alice", null).statusCode())
+        .isEqualTo(422);
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      var start = new CyclicBarrier(2);
+      var results = new ArrayList<Future<HttpResponse<String>>>();
+      for (String key : List.of("a", "b"))
+        results.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  return call(path, input, key, "alice", null);
+                }));
+      var first = results.get(0).get();
+      var second = results.get(1).get();
+      assertThat(List.of(first.statusCode(), second.statusCode()))
+          .containsExactlyInAnyOrder(202, 409);
+      String key = first.statusCode() == 202 ? "a" : "b";
+      String id = json.readTree((key.equals("a") ? first : second).body()).get("run_id").asString();
+      assertThat(call(path, input, key, "alice", null).body()).contains(id);
+      assertThat(call(path, "{\"input\":\"changed\"}", key, "alice", null).statusCode())
+          .isEqualTo(409);
+      String run = "/runs/" + id;
+      assertThat(call(run + "/cancel", "", null, "bob", null).statusCode()).isEqualTo(404);
+      assertThat(call(run + "/cancel", "", null, "alice", null).body()).contains("CANCELLED");
+      assertThat(call(path, input, "new", "alice", null).statusCode()).isEqualTo(202);
+      assertThat(call(run + "/cancel", "", null, "alice", null).body()).contains("CANCELLED");
+      assertThat(call(path, input, "another", "alice", null).statusCode()).isEqualTo(409);
+    }
+  }
+
+  @Test
+  void durableCompletionAndReplay(@Autowired ApplicationContext context) throws Exception {
+    String session = open();
+    String path = "/sessions/" + session + "/runs";
+    var accepted = call(path, input, "run-one", "alice", null);
+    assertThat(accepted.statusCode()).isEqualTo(202);
+    String id = json.readTree(accepted.body()).get("run_id").asString();
+    String run = "/runs/" + id;
+    String stream = run + "/events/stream";
+    assertThat(call(stream, null, null, "bob", null).statusCode()).isEqualTo(404);
+    var worker = context.getBean("runWorker", Runnable.class);
+    for (int i = 0; i < 10; i++) worker.run();
+    assertThat(call(run, null, null, "alice", null).body()).contains("COMPLETED");
+    String events = call(stream, null, null, "alice", null).body();
+    assertThat(events)
+        .contains("run.started", "message.delta", "**** 1234", "run.completed")
+        .doesNotContain("62220200");
+    String artifact = run + "/artifacts/report";
+    assertThat(call(artifact, null, null, "bob", null).statusCode()).isEqualTo(404);
+    var download = call(artifact, null, null, "alice", null);
+    assertThat(download.statusCode()).isEqualTo(200);
+    assertThat(download.body()).contains("**** 1234").doesNotContain("62220200", "核对发票");
+    String replay = call(stream, null, null, "alice", "2").body();
+    assertThat(replay)
+        .containsOnlyOnce("run.completed")
+        .doesNotContain("message.delta", "run.started");
+    assertThat(call(path, input, "run-one", "alice", null).body()).contains(id, "COMPLETED");
+    assertThat(call(path, input, "run-two", "alice", null).statusCode()).isEqualTo(202);
+  }
+
+  static final String schema = "orbit_test_" + UUID.randomUUID().toString().replace("-", "");
+
+  static Connection connect() throws SQLException {
+    return DriverManager.getConnection(
+        System.getenv("ORBIT_DATABASE_URL"),
+        System.getenv("ORBIT_DATABASE_USERNAME"),
+        System.getenv("ORBIT_DATABASE_PASSWORD"));
+  }
+
+  @AfterAll
+  static void cleanup() throws Exception {
+    try (var connection = connect();
+        var statement = connection.createStatement()) {
+      statement.execute("drop schema " + schema + " cascade");
+    }
+  }
+
+  @TempDir static Path storage;
+
+  @DynamicPropertySource
+  static void configure(DynamicPropertyRegistry registry) {
+    try (var connection = connect();
+        var statement = connection.createStatement()) {
+      statement.execute("create schema " + schema);
+      statement.execute("set search_path to " + schema);
+      for (String file : List.of("001_orbit.sql", "blackbox.sql")) {
+        statement.execute(Files.readString(Path.of("../sql", file)));
+      }
+    } catch (SQLException | IOException failure) {
+      throw new IllegalStateException(failure);
+    }
+    registry.add("spring.datasource.hikari.schema", () -> schema);
+    registry.add("orbit.object-root", () -> storage.resolve("objects").toString());
+  }
+
+  @Test
+  void savingFailureKeepsSessionBusy(@Autowired ApplicationContext context) throws Exception {
+    String path = "/sessions/" + open() + "/runs";
+    var accepted = call(path, input, "first", "alice", null);
+    String id = json.readTree(accepted.body()).get("run_id").asString();
+    var worker = context.getBean("runWorker", Runnable.class);
+    Path root = storage.resolve("objects");
+    Path backup = storage.resolve("backup");
+    if (Files.exists(root)) Files.move(root, backup);
+    Files.createFile(root);
+    try {
+      for (int i = 0; i < 8; i++) worker.run();
+      assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+      assertThat(call(path, input, "second", "alice", null).statusCode()).isEqualTo(409);
+    } finally {
+      Files.delete(root);
+      if (Files.exists(backup)) Files.move(backup, root);
+    }
+    worker.run();
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("COMPLETED");
+  }
+
+  @Test
+  void concurrentWorkersAndRevocation(@Autowired ApplicationContext context) throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    var worker = context.getBean("runWorker", Runnable.class);
+    String session = open();
+    String id =
+        json.readTree(call("/sessions/" + session + "/runs", input, "first", "alice", null).body())
+            .get("run_id")
+            .asString();
+    String stream = "/runs/" + id + "/events/stream";
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int step = 0; step < 7; step++) {
+        var barrier = new CyclicBarrier(2);
+        var tasks =
+            List.of(
+                pool.submit(
+                    () -> {
+                      barrier.await();
+                      worker.run();
+                      return true;
+                    }),
+                pool.submit(
+                    () -> {
+                      barrier.await();
+                      worker.run();
+                      return true;
+                    }));
+        for (var task : tasks) task.get();
+      }
+    }
+    assertThat(
+            db.sql("select count(*) from simulated_execution where run_id=?")
+                .param(id)
+                .query(Integer.class)
+                .single())
+        .isOne();
+    assertThat(call(stream, null, null, "alice", null).body()).containsOnlyOnce("run.completed");
+    assertThat(call(stream, null, null, "alice", "99").statusCode()).isEqualTo(409);
+    db.sql(
+            "update orbit_topic set block_output=true,policy_version=policy_version+1 where"
+                + " topic_id='finance'")
+        .update();
+    try {
+      assertThat(call(stream, null, null, "alice", null).body())
+          .contains("内容已拦截")
+          .doesNotContain("**** 1234");
+      db.sql("delete from orbit_member where topic_id='finance' and user_id='alice'").update();
+      assertThat(call(stream, null, null, "alice", null).statusCode()).isEqualTo(403);
+      assertThat(call("/runs/" + id, null, null, "alice", null).statusCode()).isEqualTo(403);
+    } finally {
+      db.sql("insert into orbit_member values('finance','alice') on conflict do nothing").update();
+      db.sql(
+              "update orbit_topic set block_output=false,policy_version=policy_version+1 where"
+                  + " topic_id='finance'")
+          .update();
+    }
+  }
+
+  @Test
+  void cancellationBeforeEngineAcceptanceLeavesParentUntouched(
+      @Autowired ApplicationContext context) throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    var worker = context.getBean("runWorker", Runnable.class);
+    String session = open();
+    String id =
+        json.readTree(call("/sessions/" + session + "/runs", input, "a", "alice", null).body())
+            .get("run_id")
+            .asString();
+    worker.run();
+    worker.run();
+    assertThat(call("/runs/" + id + "/cancel", "", null, "alice", null).body())
+        .contains("CANCELLING");
+    worker.run();
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("CANCELLED");
+    assertThat(
+            db.sql("select snapshot_id is null from orbit_session where session_id=?")
+                .param(session)
+                .query(Boolean.class)
+                .single())
+        .isTrue();
+    String box =
+        db.sql("select sandbox_id from orbit_session where session_id=?")
+            .param(session)
+            .query(String.class)
+            .single();
+    var engine = context.getBean(Engine.class);
+    assertThat(engine.submit(new Engine.Command(box, session, id, "核对发票")).result())
+        .isEqualTo(Engine.Result.CANCELLED);
+  }
+
+  @Test
+  void revokeDuringSaving(@Autowired ApplicationContext context) throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    var worker = context.getBean("runWorker", Runnable.class);
+    String session = open();
+    String id =
+        json.readTree(
+                call("/sessions/" + session + "/runs", input, "revoked", "alice", null).body())
+            .get("run_id")
+            .asString();
+    for (int i = 0; i < 4; i++) worker.run();
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+    db.sql("delete from orbit_member where user_id='alice'").update();
+    try {
+      worker.run();
+      assertThat(
+              db.sql("select status from orbit_run where run_id=?")
+                  .param(id)
+                  .query(String.class)
+                  .single())
+          .isEqualTo("COMPLETED");
+    } finally {
+      db.sql("insert into orbit_member values('finance','alice')").update();
+    }
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("BLOCKED");
+    assertThat(call("/runs/" + id + "/artifacts/report", null, null, "alice", null).statusCode())
+        .isEqualTo(403);
+  }
+
+  @Test
+  void databaseFailureAfterUpload(@Autowired ApplicationContext context) throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    var worker = context.getBean("runWorker", Runnable.class);
+    String session = open();
+    String id =
+        json.readTree(call("/sessions/" + session + "/runs", input, "commit", "alice", null).body())
+            .get("run_id")
+            .asString();
+    for (int i = 0; i < 4; i++) worker.run();
+    db.sql(
+            "alter table orbit_event add constraint inject_failure check(kind not in"
+                + " ('run.completed','RUN_COMPLETED')) not valid")
+        .update();
+    try {
+      worker.run();
+      assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+      assertThat(
+              db.sql("select count(*) from orbit_event where run_id=?")
+                  .param(id)
+                  .query(Integer.class)
+                  .single())
+          .isOne();
+    } finally {
+      db.sql("alter table orbit_event drop constraint inject_failure").update();
+    }
+    worker.run();
+    assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).body())
+        .containsOnlyOnce("run.completed");
+    assertThat(
+            db.sql("select count(*) from simulated_execution where run_id=?")
+                .param(id)
+                .query(Integer.class)
+                .single())
+        .isOne();
+    assertThat(
+            db.sql("select request_id from orbit_audit where run_id=?")
+                .param(id)
+                .query(String.class)
+                .single())
+        .isNotEqualTo(id);
+  }
+
+  @Test
+  void cancellationOfRunningTaskStopsSimulation(@Autowired ApplicationContext context)
+      throws Exception {
+    var worker = context.getBean("runWorker", Runnable.class);
+    String session = open();
+    String id =
+        json.readTree(call("/sessions/" + session + "/runs", input, "stop", "alice", null).body())
+            .get("run_id")
+            .asString();
+    for (int i = 0; i < 3; i++) worker.run();
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("RUNNING");
+    assertThat(call("/runs/" + id + "/cancel", "", null, "alice", null).body())
+        .contains("CANCELLING");
+    worker.run();
+    worker.run();
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("CANCELLED");
+  }
+
+  @Test
+  void lostReceiptRecoveredWithoutSecondInsert(@Autowired ApplicationContext context)
+      throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    var worker = context.getBean("runWorker", Runnable.class);
+    String session = open();
+    String id =
+        json.readTree(call("/sessions/" + session + "/runs", input, "lost", "alice", null).body())
+            .get("run_id")
+            .asString();
+    worker.run();
+    worker.run();
+    String box =
+        db.sql("select sandbox_id from orbit_session where session_id=?")
+            .param(session)
+            .query(String.class)
+            .single();
+    var engine = context.getBean(Engine.class);
+    var command = new Engine.Command(box, session, id, "核对发票");
+    engine.submit(command);
+    context.getBean(SimulationClock.class).advance(command);
+    worker.run();
+    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+    var tail = engine.query(command, 1).orElseThrow();
+    assertThat(tail.fragments()).hasSize(1);
+    Assertions.assertThatThrownBy(() -> tail.checkedOutput(tail.result(), 0))
+        .isInstanceOf(IllegalStateException.class);
+    worker.run();
+    assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).body())
+        .containsOnlyOnce("run.completed");
+  }
+}

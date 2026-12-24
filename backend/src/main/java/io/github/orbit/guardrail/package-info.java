@@ -1,3 +1,5 @@
 /** 护栏策略、输入输出检查与命中审计。 */
-@org.springframework.modulith.ApplicationModule(allowedDependencies = {})
+@ApplicationModule(allowedDependencies = {})
 package io.github.orbit.guardrail;
+
+import org.springframework.modulith.ApplicationModule;
