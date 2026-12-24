@@ -1,5 +1,6 @@
 package io.github.orbit.session;
 
+import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.sandbox.Engine;
 import java.time.Instant;
 import java.util.List;
@@ -43,6 +44,23 @@ interface RunRepository extends Repository<Run, String> {
       """)
   List<Run> cold(long age);
 
+  @Modifying
+  @Query(
+      """
+      insert into orbit_execution_observation(topic_id,version,rule,action)
+      values(:topic,:version,:rule,:action)
+      on conflict (topic_id,version,rule,action) do update set hits=orbit_execution_observation.hits+1
+      """)
+  void observed(String topic, long version, Run.Rule rule, ExecutionPolicy.Action action);
+
+  @Query(
+      """
+      select rule, action, hits from orbit_execution_observation
+      where version=:version and topic_id is not distinct from cast(:topic as text)
+      order by rule,action
+      """)
+  List<ExecutionAudit.Hit> observations(String topic, long version);
+
   record AuditEntry(
       Long auditId,
       String sessionId,
@@ -63,7 +81,7 @@ interface RunRepository extends Repository<Run, String> {
       select a.audit_id,a.session_id,s.topic_id,s.user_id,a.run_id,a.request_id,
              a.policy_version,a.guard_version,a.action,a.rule,a.created_at as occurred,
              split_part(a.action,'_',1) as stage,
-             case when a.action='EXECUTION_DENIED' then 'SANDBOX' else 'ORBIT' end as actor
+             case when a.action in ('EXECUTION_DENIED','EXECUTION_STOPPED') then 'SANDBOX' else 'ORBIT' end as actor
       from orbit_audit a join orbit_session s on s.session_id=a.session_id
       """;
 

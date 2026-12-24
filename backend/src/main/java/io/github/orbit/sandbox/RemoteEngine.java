@@ -36,7 +36,7 @@ class RemoteEngine implements Engine {
 
   public boolean prepare(String box, Setup setup) throws IOException {
     try {
-      platform.connect(box, setup);
+      if (!platform.connect(box, setup)) return false;
       var expected = new AgentExchange.Ready(box, setup.sessionId(), setup.sessionId(), true);
       if (!setup.warm()) {
         var init =
@@ -102,7 +102,9 @@ class RemoteEngine implements Engine {
         state.started(),
         List.of(),
         state.lastEventId(),
-        Boolean.TRUE.equals(state.denied()));
+        Boolean.TRUE.equals(state.denied()),
+        state.violation(),
+        state.probes() == null ? List.of() : state.probes());
   }
 
   public Optional<Report> query(Command c, long cursor) {
@@ -173,6 +175,13 @@ class RemoteEngine implements Engine {
     }
     if (ended != (status.result() != Result.RUNNING) || cursor != status.lastEventId())
       throw new EventGap(cursor + 1);
-    return new Report(status.result(), true, fragments, cursor, status.denied());
+    return new Report(
+        status.result(),
+        true,
+        fragments,
+        cursor,
+        status.denied(),
+        status.violation(),
+        status.probes());
   }
 }

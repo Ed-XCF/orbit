@@ -37,6 +37,7 @@ class RunTransitions {
   }
 
   private final ExecutionAccess execution;
+  private final ExecutionAudit executionAudit;
 
   private ExecutionAccess.Decision permitted(SessionService.Session session, Run run) {
     var result = execution.evaluate(session, run, true);
@@ -118,6 +119,7 @@ class RunTransitions {
         s.guardVersion(),
         s.memoryVersion(),
         decision.maxBytes(),
+        decision.execution(),
         s.agentSessionId() != null,
         s.snapshotId() != null,
         p.image(),
@@ -154,14 +156,8 @@ class RunTransitions {
     if (!run.matches(session) || !sessions.find(run.runId(), true).equals(run)) return;
     recovered(run);
     bindings.ready(run.sandboxId());
-    if (report.denied())
-      sessions.audit(
-          session.sessionId(),
-          run.runId(),
-          run.policyVersion(),
-          run.guardVersion(),
-          Run.Audit.EXECUTION_DENIED,
-          Run.Rule.ISOLATION);
+    if (report.result() != Engine.Result.RUNNING && report.denied())
+      executionAudit.denial(run, report);
     if (!report.started() && report.result() == Engine.Result.CANCELLED) {
       runs.transition(run.runId(), Run.Status.CANCELLED, Run.Delivery.NONE);
       sessions.event(run.runId(), 1, Run.Kind.RUN_CANCELLED, null);
@@ -235,6 +231,10 @@ class RunTransitions {
     // evaluates the uploaded manifest again without re-running the instruction.
     if (!review.rules().equals(rules) || !review.policy().equals(policy)) return;
     long version = policy.map(Policy::policyVersion).orElse(run.policyVersion());
+    policy.ifPresent(
+        current ->
+            executionAudit.observe(
+                run, session.topicId(), current, rules, upload.snapshot().probes()));
     if (review.observedTopic())
       sessions.audit(
           session.sessionId(),

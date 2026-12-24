@@ -18,7 +18,8 @@ interface RuleRepository extends Repository<RuleRepository.Rule, Long> {
       int maxActive,
       int maxPerUser,
       int maxPerTopic,
-      long maxBytes) {}
+      long maxBytes,
+      String executionJson) {}
 
   @Query("select * from orbit_rule order by version desc")
   List<Rule> versions();
@@ -26,8 +27,8 @@ interface RuleRepository extends Repository<RuleRepository.Rule, Long> {
   @Modifying
   @Query(
       """
-      insert into orbit_rule(version,deny_input,deny_output,audiences,max_active,max_per_user,max_per_topic,max_bytes)
-      values(:version,:input,:output,:audiences,:total,:perUser,:perTopic,:bytes) on conflict do nothing
+      insert into orbit_rule(version,deny_input,deny_output,audiences,max_active,max_per_user,max_per_topic,max_bytes,execution_json)
+      values(:version,:input,:output,:audiences,:total,:perUser,:perTopic,:bytes,:execution) on conflict do nothing
       """)
   int add(
       long version,
@@ -37,11 +38,14 @@ interface RuleRepository extends Repository<RuleRepository.Rule, Long> {
       int total,
       int perUser,
       int perTopic,
-      long bytes);
+      long bytes,
+      String execution);
 
   @Query(
       "select r.*, null::bigint as observe_version,null::text as observe_input,null::text as"
-          + " observe_output from orbit_rule r where version=:version")
+          + " observe_output, null::text as observe_execution_json, null::bigint as"
+          + " observe_max_bytes, null::text as observe_audiences from orbit_rule r where"
+          + " version=:version")
   Optional<Guardrails.Rules> preview(long version);
 
   @Modifying
@@ -57,7 +61,7 @@ interface RuleRepository extends Repository<RuleRepository.Rule, Long> {
   String EFFECTIVE =
       """
       select r.*, candidate.version as observe_version, candidate.deny_input as observe_input,
-             candidate.deny_output as observe_output
+             candidate.deny_output as observe_output, candidate.execution_json as observe_execution_json, candidate.max_bytes as observe_max_bytes,candidate.audiences as observe_audiences
       from orbit_guard g join orbit_rule r on r.version=g.active_version
       left join orbit_rule candidate on candidate.version=g.observe_version
       where g.id=1 and g.available

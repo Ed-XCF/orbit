@@ -1,5 +1,6 @@
 package io.github.orbit.topic;
 
+import io.github.orbit.SandboxPath;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.guardrail.Guardrails;
 import java.net.URI;
@@ -26,7 +27,7 @@ final class ResourceValidation {
         require(parts.length <= 30 && Normalizer.isNormalized(path, Normalizer.Form.NFC));
         String parent = "";
         for (var part : parts) {
-          require(validSegment(part) && !skill.files().containsKey(parent));
+          require(SandboxPath.validSegment(part) && !skill.files().containsKey(parent));
           parent = parent.isEmpty() ? part : parent + "/" + part;
         }
         bytes += size(file.getValue());
@@ -34,7 +35,7 @@ final class ResourceValidation {
     }
     var helpers = new HashSet<String>();
     for (var helper : resources.helpers()) {
-      require(helpers.add(helper.id()) && validSegment(helper.filename()));
+      require(helpers.add(helper.id()) && SandboxPath.validSegment(helper.filename()));
       bytes += size(helper.content());
     }
     var audiences = new HashSet<String>();
@@ -59,14 +60,6 @@ final class ResourceValidation {
       }
     }
     require(bytes <= 8388608);
-  }
-
-  private static boolean validSegment(String part) {
-    return !part.isBlank()
-        && part.equals(part.strip())
-        && !part.equals(".")
-        && !part.equals("..")
-        && part.matches("[\\p{L}\\p{M}\\p{N} ._-]{1,128}");
   }
 
   private static long size(String text) {

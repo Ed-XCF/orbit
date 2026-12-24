@@ -21,7 +21,8 @@ public interface PlatformExchange {
       long version,
       long guardVersion,
       long memoryVersion,
-      long maxBytes) {}
+      long maxBytes,
+      ExecutionPolicy execution) {}
 
   record Provision(
       Instance instance,

@@ -1,5 +1,6 @@
 package io.github.orbit;
 
+import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -29,7 +30,14 @@ public interface AgentExchange {
 
   record Submission(String runId, String input) {}
 
-  record State(String runId, Result result, Boolean started, long lastEventId, Boolean denied) {}
+  record State(
+      String runId,
+      Result result,
+      Boolean started,
+      long lastEventId,
+      Boolean denied,
+      ExecutionPolicy.Operation violation,
+      List<ExecutionPolicy.Probe> probes) {}
 
   @PostExchange(AgentEndpoints.SESSIONS)
   ResponseEntity<Ready> open(@PathVariable String box, @RequestBody Setup setup);

@@ -42,6 +42,14 @@ final class McpGrants {
     return grants == null ? List.of(audience + "::query") : List.of(grants.split(","));
   }
 
+  static boolean permits(String audience, String grants, String target, String tool) {
+    return audience != null
+        && target != null
+        && tool != null
+        && entries(audience, grants).stream()
+            .anyMatch(grant -> grant.startsWith(target + ":") && grant.endsWith(":" + tool));
+  }
+
   static boolean retained(TopicAccess.Resources pinned, TopicAccess.Policy current) {
     var allowed = new HashSet<>(entries(current.audience(), current.mcpGrants()));
     var targets = Set.copyOf(List.of(pinned.audience().split(",")));

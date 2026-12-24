@@ -1,8 +1,10 @@
 package io.github.orbit.topic;
 
+import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
 import io.github.orbit.guardrail.Guardrails;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -20,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 class TopicAdministration {
   private final TopicRepository topics;
+  private final ExecutionPolicy.Codec policies;
 
   record Release(
       @Positive long version,
@@ -30,7 +33,8 @@ class TopicAdministration {
       @NotNull @Size(max = 256) String denyOutput,
       Boolean observe,
       @Positive int maxActive,
-      @Positive @Max(8388608) long maxBytes) {
+      @Positive @Max(8388608) long maxBytes,
+      @Valid ExecutionPolicy execution) {
     void selfCheck() {
       if (audience.equals("disabled") || Guardrails.embedsCredential(skills))
         throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
@@ -58,7 +62,8 @@ class TopicAdministration {
             null,
             "",
             null,
-            null)
+            null,
+            policies.write(release.execution()))
         != 1) throw new ServiceException(HttpStatus.CONFLICT);
   }
 
@@ -116,7 +121,8 @@ class TopicAdministration {
                 config.name(),
                 config.description(),
                 key,
-                mcp)
+                mcp,
+                policies.write(config.execution()))
             != 1
         || topics.activate(topic, version, publication.enabled(), null) != 1)
       throw new ServiceException(HttpStatus.CONFLICT);

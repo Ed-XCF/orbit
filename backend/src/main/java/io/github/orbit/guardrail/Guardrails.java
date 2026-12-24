@@ -33,7 +33,15 @@ public class Guardrails {
       long maxBytes,
       Long observeVersion,
       String observeInput,
-      String observeOutput) {
+      String observeOutput,
+      String executionJson,
+      String observeExecutionJson,
+      Long observeMaxBytes,
+      String observeAudiences) {
+    public boolean candidateAllows(String target) {
+      return observeAudiences != null && targets(observeAudiences).contains(target);
+    }
+
     public boolean allows(String audience) {
       return audience != null && targets(audiences).contains(audience);
     }
@@ -94,7 +102,7 @@ public class Guardrails {
   private static final Pattern ACCOUNT = Pattern.compile("(?<!\\d)(?:\\d[ -]?){8,}(\\d{4})(?!\\d)");
 
   public boolean reject(String input) {
-    return SECRET.matcher(input).find();
+    return SECRET.matcher(input).find() || embedsCredential(input);
   }
 
   public String display(String text, boolean blocked) {

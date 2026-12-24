@@ -3,6 +3,7 @@ package io.github.orbit.sandbox;
 import io.github.orbit.PlatformExchange;
 import io.github.orbit.PlatformExchange.Instance;
 import io.github.orbit.PlatformExchange.Provision;
+import io.github.orbit.SandboxPath;
 import io.github.orbit.TopicResources;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -41,7 +42,7 @@ class LocalPlatform {
   }
 
   // The persisted creation key also identifies the instance in the local double.
-  void connect(String box, Engine.Setup setup) throws IOException {
+  boolean connect(String box, Engine.Setup setup) throws IOException {
     var expected =
         new Instance(
             box,
@@ -53,7 +54,8 @@ class LocalPlatform {
             setup.version(),
             setup.guardVersion(),
             setup.memoryVersion(),
-            setup.maxBytes());
+            setup.maxBytes(),
+            setup.execution());
     Instance actual;
     try {
       actual = checked(platform.instance(box));
@@ -66,7 +68,9 @@ class LocalPlatform {
                   new Provision(
                       expected, setup.skills(), setup.memory(), setup.files(), load(setup))));
     }
+    if (actual.execution() == null) return false;
     if (!expected.equals(actual)) throw new Engine.InvalidResponse("Invalid sandbox binding");
+    return true;
   }
 
   Map<String, String> files(String box, Map<String, String> previous) {
@@ -77,7 +81,7 @@ class LocalPlatform {
     var files = new HashMap<String, String>();
     manifest.forEach(
         (path, hash) -> {
-          if (!SnapshotStore.safePath(path) || !hash.matches("[0-9a-f]{64}"))
+          if (!SandboxPath.valid(path) || !hash.matches("[0-9a-f]{64}"))
             throw new Engine.InvalidResponse("Invalid version");
           var prior = previous.get(path);
           if (prior != null && hash.equals(digest(prior))) files.put(path, prior);

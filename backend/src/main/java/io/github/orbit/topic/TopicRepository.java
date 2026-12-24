@@ -30,9 +30,9 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       insert into orbit_release(topic_id,version,image,skills,audience,deny_input,deny_output,observe,max_active,max_bytes,
-       display_name,description,resources_id,mcp_grants,created_at)
+       display_name,description,resources_id,mcp_grants,execution_json,created_at)
       values(:topic,:version,:image,:skills,:audience,:input,:output,:observe,:maximum,:bytes,
-       :name,:description,:resources,:mcp,now())
+       :name,:description,:resources,:mcp,:execution,now())
       on conflict do nothing
       """)
   int add(
@@ -49,7 +49,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       String name,
       String description,
       String resources,
-      String mcp);
+      String mcp,
+      String execution);
 
   @Modifying
   @Query(
@@ -114,7 +115,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       select coalesce(display_name,topic_id) as name,description,image,resources_id,skills,audience,deny_input,
-        deny_output,max_active,max_bytes from orbit_release where topic_id=:topic and version=:version
+        deny_output,max_active,max_bytes,execution_json from orbit_release where topic_id=:topic and version=:version
       """)
   Optional<TopicCatalog.Stored> release(String topic, long version);
 
@@ -123,6 +124,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       select t.engine,t.policy_version,t.block_output,r.image,r.skills,r.audience,r.resources_id,r.mcp_grants,
         r.deny_input,r.deny_output,candidate.version as observe_version,
         candidate.deny_input as observe_input,candidate.deny_output as observe_output,
+        candidate.audience as observe_audience,candidate.mcp_grants as observe_mcp_grants,
+        r.execution_json, candidate.execution_json as observe_execution_json, candidate.max_bytes as observe_max_bytes,
         coalesce(r.max_active,32) as max_active,coalesce(r.max_bytes,8388608) as max_bytes
       from orbit_topic t
       left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.observe
@@ -148,8 +151,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   List<String> memory(String topic, String user, long version);
 
   @Query(
-      "select image,skills,audience,resources_id,mcp_grants,max_bytes from orbit_release where"
-          + " topic_id=:topic and version=:version and not observe")
+      "select image,skills,audience,resources_id,mcp_grants,max_bytes,execution_json from"
+          + " orbit_release where topic_id=:topic and version=:version and not observe")
   Optional<TopicAccess.Resources> resources(String topic, long version);
 
   // Assign versions in commit order for each user's memory, including the first entry.

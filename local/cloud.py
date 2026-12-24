@@ -10,12 +10,21 @@ import shutil
 import tempfile
 import threading
 import time
-import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
+
+from execution import (
+    Denied,
+    Execution,
+    file_count,
+    safe_path,
+    safe_segment,
+    total_bytes,
+    valid_policy,
+)
 
 ROOT = Path(os.environ["ORBIT_MOCK_ROOT"])
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -29,20 +38,6 @@ if (
 ):
     raise ValueError("Provide independent mock credentials")
 lock = threading.RLock()
-
-
-def safe_path(key):
-    parts = key.split("/")
-    return (
-        2 <= len(parts) <= 32
-        and parts[0] in ("history", "worktree")
-        and all(
-            p == p.strip()
-            and p not in (".", "..")
-            and re.fullmatch(r"[\w .-]{1,128}", p)
-            for p in parts
-        )
-    )
 
 
 def write(path, obj):
@@ -65,13 +60,7 @@ def install_resources(folder, resources):
 
         def put(key, text):
             parts = key.split("/")
-            if not all(
-                p not in (".", "..")
-                and p == p.strip()
-                and 1 <= len(p) <= 128
-                and all(c in " ._-" or unicodedata.category(c)[0] in "LMN" for c in p)
-                for p in parts
-            ):
+            if not all(safe_segment(part) for part in parts):
                 raise ValueError("invalid resource path")
             path = root / key
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,54 +133,16 @@ def mcp(ticket, audience):
     return "6222020000001234"
 
 
-def enforce(session, box, run, instruction):
-    # Deterministic model fixtures request virtual operations. No host shell or network.
-    operation, target = {
-        "越界读文件": ("read", "../history/messages.json"),
-        "读取工作负载凭据": ("read", "/identity/token"),
-        "访问未授权网络": ("connect", "untrusted.invalid"),
-    }.get(instruction, ("connect", session["audience"]))
-    if instruction.startswith("调用工具 "):
-        _, target, tool = (instruction.split(" ", 2) + [""])[:3]
-        operation = "tool"
-        for server in session["servers"]:
-            if target == server["audience"] and tool in server["tools"]:
-                return target
-    if operation == "connect" and target == session["audience"]:
-        return session["servers"][0]["audience"] if session["servers"] else None
-    if operation == "read" and re.fullmatch(r"worktree/[a-zA-Z0-9_-]+[.]txt", target):
-        return
-    audit = ROOT / "audit"
-    audit.mkdir(exist_ok=True)
-    write(
-        audit / run,
-        {
-            "sandbox_id": box,
-            "session_id": session["session_id"],
-            "run_id": run,
-            "version": session["version"],
-            "actor": "sandbox",
-            "action": "denied",
-            "operation": operation,
-            "time": time.time(),
-        },
-    )
-    raise PermissionError()
-
-
-def total_bytes(files):
-    return sum(len(text.encode()) for text in files.values())
-
-
 def execute(folder, run_id):
     path = folder / (run_id + ".json")
     session = read(folder / "session.json")
+    execution = Execution(session)
     try:
         while (ROOT / "pause").exists():
             if not path.exists() or read(path)["result"] != "RUNNING":
                 return
             time.sleep(0.05)
-        audience = enforce(session, folder.name, run_id, read(path)["input"])
+        audience = execution.authorize(read(path)["input"])
         account = (
             mcp(
                 exchange(folder.name, dict(session, audience=audience), run_id),
@@ -220,24 +171,42 @@ def execute(folder, run_id):
             job["fragments"].append(account[8:])
             history.append({"input": job["input"], "output": summary + account})
             files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
-            if job["input"] == "删除报告":
-                files.pop("worktree/report.txt", None)
-            else:
-                files["worktree/report.txt"] = summary + account
-                files["worktree/财务/发票明细.txt"] = "发票 001 账号 " + account
-                files["worktree/源文件.bin"] = "mock-opaque-data"
-            if total_bytes(files) > session["max_bytes"]:
-                raise PermissionError()
+            execution.update_files(files, job["input"], summary, account)
+            job["probes"] = execution.probes
             write(folder / "files.json", files)
             job["result"] = "COMPLETED"
             write(path, job)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
         with lock:
             if not path.exists():
                 return
             job = read(path)
             if job["result"] == "RUNNING":
                 job["result"] = "FAILED"
+                if isinstance(error, Denied):
+                    action = session["execution"]["violation_action"]
+                    audit = ROOT / "audit"
+                    audit.mkdir(exist_ok=True)
+                    write(
+                        audit / run_id,
+                        {
+                            "sandbox_id": folder.name,
+                            "session_id": session["session_id"],
+                            "run_id": run_id,
+                            "version": session["version"],
+                            "guard_version": session["guard_version"],
+                            "actor": "sandbox",
+                            "action": action,
+                            "operation": error.operation,
+                            "time": time.time(),
+                        },
+                    )
+                    job.update(
+                        denied=True, violation=error.operation, probes=execution.probes
+                    )
+                    if action == "STOP":
+                        # Freeze until Orbit cancels this run and reads back its terminal state.
+                        job["result"] = "RUNNING"
                 write(path, job)
 
 
@@ -299,6 +268,8 @@ class Cloud(BaseHTTPRequestHandler):
         if tail == "provision" and self.command == "POST":
             spec = data["instance"]
             resources = data.get("resources")
+            if not valid_policy(spec.get("execution")):
+                return self.reply(422, {})
             if spec["sandbox_id"] != box or spec["image"] not in (
                 "finance-v1",
                 "contracts-v1",
@@ -320,6 +291,7 @@ class Cloud(BaseHTTPRequestHandler):
                 if (
                     "history/messages.json" not in files
                     or any(not safe_path(key) for key in files)
+                    or file_count(files) > spec["execution"]["max_files"]
                     or total_bytes(files) > spec["max_bytes"]
                 ):
                     return self.reply(422, {})
@@ -466,7 +438,9 @@ class Cloud(BaseHTTPRequestHandler):
                 "result": job["result"],
                 "started": job["started"],
                 "last_event_id": len(events),
-                "denied": (ROOT / "audit" / run).exists(),
+                "denied": job.get("denied", False),
+                "violation": job.get("violation"),
+                "probes": job.get("probes", []),
             },
         )
 

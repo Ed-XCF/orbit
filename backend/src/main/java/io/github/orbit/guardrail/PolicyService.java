@@ -1,6 +1,8 @@
 package io.github.orbit.guardrail;
 
+import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -8,6 +10,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -18,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 class PolicyService {
   private final RuleRepository rules;
   private final Guardrails guards;
+  private final ExecutionPolicy.Codec policies;
 
   record Draft(
       @Positive long version,
@@ -28,7 +32,8 @@ class PolicyService {
       @Positive int maxActive,
       @Positive int maxPerUser,
       @Positive int maxPerTopic,
-      @Positive @Max(8388608) long maxBytes) {}
+      @Positive @Max(8388608) long maxBytes,
+      @Valid ExecutionPolicy execution) {}
 
   record Catalog(long activeVersion, Long observeVersion, List<Draft> versions) {}
 
@@ -46,7 +51,8 @@ class PolicyService {
                         rule.maxActive(),
                         rule.maxPerUser(),
                         rule.maxPerTopic(),
-                        rule.maxBytes()))
+                        rule.maxBytes(),
+                        policies.effective(rule.executionJson(), null)))
             .toList();
     return new Catalog(current.version(), current.observeVersion(), versions);
   }
@@ -79,8 +85,36 @@ class PolicyService {
             draft.maxActive(),
             draft.maxPerUser(),
             draft.maxPerTopic(),
-            draft.maxBytes())
+            draft.maxBytes(),
+            policies.write(
+                draft.execution() == null ? ExecutionPolicy.DEFAULTS : draft.execution()))
         != 1) throw new ServiceException(HttpStatus.CONFLICT);
+  }
+
+  record Trial(
+      @NotNull @Valid ExecutionPolicy.Probe probe,
+      @Valid ExecutionPolicy execution,
+      @Positive @Max(8388608) Long maxBytes,
+      @Size(max = 32) Map<String, @NotNull @Size(max = 128) List<String>> tools) {}
+
+  record Result(boolean allowed, ExecutionPolicy.Action violationAction) {}
+
+  Result testExecution(long version, Trial trial) {
+    trial.probe().selfCheck();
+    var rule = rules.preview(version).orElseThrow(() -> new ServiceException(HttpStatus.NOT_FOUND));
+    var effective = policies.effective(rule.executionJson(), null).restrict(trial.execution());
+    long bytes =
+        trial.maxBytes() == null ? rule.maxBytes() : Math.min(rule.maxBytes(), trial.maxBytes());
+    return new Result(
+        effective.allows(
+            trial.probe(),
+            bytes,
+            (target, tool) ->
+                rule.allows(target)
+                    && (trial.tools() == null
+                        || (tool != null
+                            && trial.tools().getOrDefault(target, List.of()).contains(tool)))),
+        effective.violationAction());
   }
 
   Verdict test(long version, Sample sample) {

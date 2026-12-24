@@ -20,6 +20,7 @@ import {
 import type { Api } from "./api"
 import { changes, images, type Config, type Policies, type Version, type View } from "./model"
 import { Dialog, Empty, Field, Problem, Status, TopicIcon, message } from "./ui"
+import { ExecutionPanel, ExecutionSummary } from "./ExecutionPanel"
 import { ResourcePanel } from "./ResourcePanel"
 
 type Actions = { api: Api; reload: () => Promise<void>; notify: (text: string) => void }
@@ -171,31 +172,42 @@ export function TopicEditor({ detail, live, api, reload, notify, policies }: Pro
         <>
           <div className="section-title">
             <div>
-              <h2>主题护栏</h2>
-              <p>主题与全局策略同时生效。任意一方拒绝时，内容都会被拦截。</p>
+              <h2>输入与输出护栏</h2>
+              <p>
+                主题与
+                <a className="text" href="#policies">
+                  全局策略 v{currentRule.version}
+                  <ChevronRight size={14} />
+                </a>
+                同时生效，任意一方命中都会拦截。
+              </p>
             </div>
             <button className="btn" onClick={() => open("rules")}>
               <Pencil />
               编辑护栏
             </button>
           </div>
-          <dl className="facts">
-            <dt>输入拦截词</dt>
-            <dd>{cfg.deny_input || "未设置"}</dd>
-            <dt>输出拦截词</dt>
-            <dd>{cfg.deny_output || "未设置"}</dd>
-            <dt>全局策略</dt>
-            <dd>
-              <a className="text" href="#policies">
-                查看 v{currentRule.version}
-                <ChevronRight size={14} />
-              </a>
-            </dd>
-            <dt>允许的 MCP 目标</dt>
-            <dd>{audiences.join("、") || "未授权"}</dd>
-            <dt>观察版本</dt>
-            <dd>{observed ? "v" + observed : "未开启"}</dd>
+          <dl className="content-rules">
+            <div>
+              <dt>输入拦截词</dt>
+              <dd>{cfg.deny_input || "未设置"}</dd>
+              <small>全局　{currentRule.deny_input || "未设置"}</small>
+            </div>
+            <div>
+              <dt>输出拦截词</dt>
+              <dd>{cfg.deny_output || "未设置"}</dd>
+              <small>全局　{currentRule.deny_output || "未设置"}</small>
+            </div>
           </dl>
+          <ExecutionPanel
+            api={api}
+            watch={observed}
+            topicId={id}
+            policy={currentRule}
+            config={cfg}
+            draft={draft}
+            save={save}
+          />
         </>
       )}
       {(modal === "info" || modal === "settings" || modal === "rules") && (
@@ -439,7 +451,7 @@ function Publish({
           <div className="hint">
             {observing
               ? "只记录新护栏的命中情况。资源和设置继续使用当前版本，稍后可从版本记录恢复为草稿再发布。"
-              : "新任务将使用此版本的资源和设置。收紧工具权限可能会中止正在执行的任务。"}
+              : "新任务将使用此版本的资源和设置。收紧工具权限或执行护栏可能会中止正在执行的任务。"}
           </div>
           {live && (
             <label className="check">
@@ -578,6 +590,12 @@ function ReleaseView({ config: c }: { config: Config }) {
         <br />
         输出拦截词　{c.deny_output || "无"}
       </div>
+      <h3>执行护栏</h3>
+      {c.execution ? (
+        <ExecutionSummary value={c.execution} bytes={c.max_bytes} />
+      ) : (
+        <small>沿用全局执行护栏</small>
+      )}
       <h3>
         <Box size={17} /> 资源清单
       </h3>
@@ -592,23 +610,27 @@ function ReleaseView({ config: c }: { config: Config }) {
           ))}
         </details>
       ))}
-      {c.resources.servers.map((s) => (
-        <details key={s.audience}>
-          <summary>{s.name} · MCP 服务</summary>
-          <p>
-            {s.audience}　{s.endpoint}
-          </p>
-          <p>工具　{s.tools.join("、")}</p>
-          <p>换票程序　{s.helper || "内置"}</p>
-        </details>
-      ))}
-      {c.resources.helpers.map((h) => (
-        <details key={h.id}>
-          <summary>{h.name} · 换票程序</summary>
-          <small>{h.filename}</small>
-          <pre>{h.content}</pre>
-        </details>
-      ))}
+      {c.resources.servers.map((s) => {
+        const helper = c.resources.helpers.find((h) => h.id === s.helper)
+        return (
+          <details key={s.audience}>
+            <summary>{s.name} · MCP 服务</summary>
+            <p>
+              {s.audience}　{s.endpoint}
+            </p>
+            <p>工具　{s.tools.join("、")}</p>
+            {helper ? (
+              <>
+                <p>换票程序　{helper.name}</p>
+                <small>{helper.filename}</small>
+                <pre>{helper.content}</pre>
+              </>
+            ) : (
+              <p>内置模拟换票</p>
+            )}
+          </details>
+        )
+      })}
     </>
   )
 }

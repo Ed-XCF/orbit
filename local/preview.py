@@ -95,6 +95,7 @@ def main():
             "002_lifecycle.sql",
             "003_guardrails.sql",
             "004_admin.sql",
+            "006_execution.sql",
             "local.sql",
         ):
             support.sql(Path("sql", script).read_text())
@@ -103,6 +104,9 @@ def main():
     schema = schema_file.read_text()
     if not re.fullmatch(r"orbit_preview_[0-9a-f]{16}", schema):
         raise RuntimeError("Invalid preview schema")
+    if not fresh:
+        support.SCHEMA = schema
+        support.sql(Path("sql/006_execution.sql").read_text())
     token = token_file.read_text().strip()
     env = dict(
         os.environ,

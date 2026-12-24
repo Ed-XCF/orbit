@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,7 +38,8 @@ class SnapshotStoreTests {
         1,
         Engine.Result.COMPLETED,
         files,
-        4);
+        4,
+        List.of());
   }
 
   @ParameterizedTest

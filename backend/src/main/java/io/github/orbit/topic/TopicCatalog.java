@@ -1,6 +1,7 @@
 package io.github.orbit.topic;
 
 import io.github.orbit.EngineName;
+import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
 import io.github.orbit.guardrail.Guardrails;
@@ -29,6 +30,7 @@ class TopicCatalog {
   private final SnapshotStore objects;
   private final TopicAdministration administration;
   private final Guardrails guards;
+  private final ExecutionPolicy.Codec policies;
 
   record Draft(@PositiveOrZero Long revision, @NotNull @Valid Configuration configuration) {}
 
@@ -85,7 +87,8 @@ class TopicCatalog {
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
       @Positive int maxActive,
-      @Positive @Max(8388608) long maxBytes) {
+      @Positive @Max(8388608) long maxBytes,
+      @Valid ExecutionPolicy execution) {
     void selfCheck() {
       ResourceValidation.check(this);
     }
@@ -101,7 +104,8 @@ class TopicCatalog {
       String denyInput,
       String denyOutput,
       int maxActive,
-      long maxBytes) {
+      long maxBytes,
+      String executionJson) {
     // Releases created through the original single-skill API have no resource manifest.
     TopicResources legacy() {
       var skill =
@@ -153,7 +157,8 @@ class TopicCatalog {
         r.denyInput(),
         r.denyOutput(),
         r.maxActive(),
-        r.maxBytes());
+        r.maxBytes(),
+        policies.read(r.executionJson()));
   }
 
   private <T> T load(String key, Class<T> type) {

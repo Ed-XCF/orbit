@@ -8,7 +8,27 @@ export type Server = {
 }
 export type Helper = { id: string; name: string; filename: string; content: string }
 export type Resources = { skills: Skill[]; servers: Server[]; helpers: Helper[] }
+export type Execution = {
+  network_hosts: readonly string[]
+  file_access: "NONE" | "READ_ONLY" | "READ_WRITE"
+  cpu_cores: number
+  memory_mib: number
+  max_processes: number
+  max_files: number
+  violation_action: "DENY" | "STOP"
+}
+export type Operation =
+  "CONNECT" | "MCP" | "READ" | "WRITE" | "CPU" | "MEMORY" | "PROCESSES" | "FILES" | "STORAGE"
+export type ExecutionTrial = {
+  probe: { operation: Operation; target: string; amount: number; tool?: string }
+  tools?: Record<string, string[]>
+  execution: Execution | null
+  max_bytes: number
+}
+export type Observation = { rule: Operation; action: Execution["violation_action"]; hits: number }
+export type ExecutionResult = { allowed: boolean; violation_action: Execution["violation_action"] }
 export type Config = {
+  execution: Execution | null
   name: string
   description: string
   image: string
@@ -43,6 +63,7 @@ export type View = {
 }
 export type Policy = Pick<Config, "deny_input" | "deny_output" | "max_bytes" | "max_active"> & {
   version: number
+  execution: Execution
   audiences: string[]
   max_per_user: number
   max_per_topic: number
@@ -50,8 +71,8 @@ export type Policy = Pick<Config, "deny_input" | "deny_output" | "max_bytes" | "
 export type Policies = { active_version: number; observe_version: number | null; versions: Policy[] }
 export type Catalog = { topics: Topic[] }
 export type SampleResult = { input_blocked: boolean; output_blocked: boolean; target_allowed: boolean }
-export const kinds = { skills: "Skill", servers: "MCP 服务", helpers: "换票程序" } as const
-export type Kind = keyof Resources
+export const kinds = { skills: "Skill", servers: "MCP 服务" } as const
+export type Kind = keyof typeof kinds
 export const categories = Object.keys(kinds) as Kind[]
 export const images = ["finance-v1", "contracts-v1"]
 export const idPattern = "[a-z0-9_\\-]{1,128}"
@@ -70,6 +91,7 @@ export function newConfiguration(name: string, description: string): Config {
     name,
     description,
     image: images[0],
+    execution: null,
     max_active: 32,
     max_bytes: 8388608,
     deny_input: "",
@@ -83,7 +105,10 @@ export function changes(current: Config | null, draft: Config) {
   if (!current || current.name !== draft.name || current.description !== draft.description)
     groups.push("基本信息")
   for (const kind of categories) {
-    if (!same(current?.resources[kind] ?? [], draft.resources[kind])) groups.push(kinds[kind])
+    const programChanged =
+      kind === "servers" && !same(current?.resources.helpers ?? [], draft.resources.helpers)
+    if (programChanged || !same(current?.resources[kind] ?? [], draft.resources[kind]))
+      groups.push(kinds[kind])
   }
   if (
     !current ||
@@ -94,14 +119,16 @@ export function changes(current: Config | null, draft: Config) {
     groups.push("运行设置")
   if (!current || current.deny_input !== draft.deny_input || current.deny_output !== draft.deny_output)
     groups.push("主题护栏")
+  if (!same(current?.execution ?? null, draft.execution)) groups.push("执行护栏")
   return groups
 }
 
 export function resourceErrors(resources: Resources) {
-  for (const kind of categories) {
+  for (const kind of [...categories, "helpers"] as const) {
     const items = resources[kind]
     const ids = items.map((r) => ("id" in r ? r.id : r.audience))
-    if (new Set(ids).size !== ids.length) return kinds[kind] + "标识重复，请使用其他标识。"
+    if (new Set(ids).size !== ids.length)
+      return (kind === "helpers" ? "换票程序" : kinds[kind]) + "标识重复，请使用其他标识。"
     if (items.some((r) => !r.name.trim())) return "请填写资源名称。"
   }
   for (const s of resources.servers) {
@@ -158,4 +185,67 @@ export async function readSkill(input: File[]): Promise<Skill> {
   const contents = Object.fromEntries(entries)
   if (!contents["SKILL.md"]?.trim()) throw new Error("请选择根目录包含 SKILL.md 的目录。")
   return { name: folder, id: /^[a-z0-9_-]{1,128}$/.test(folder) ? folder : "", files: contents }
+}
+
+export function effectiveExecution(global: Execution, topic: Execution | null): Execution {
+  if (!topic) return global
+  const access = ["NONE", "READ_ONLY", "READ_WRITE"]
+  return {
+    network_hosts: global.network_hosts.filter((host) => topic.network_hosts.includes(host)),
+    file_access:
+      access.indexOf(global.file_access) < access.indexOf(topic.file_access)
+        ? global.file_access
+        : topic.file_access,
+    cpu_cores: Math.min(global.cpu_cores, topic.cpu_cores),
+    memory_mib: Math.min(global.memory_mib, topic.memory_mib),
+    max_processes: Math.min(global.max_processes, topic.max_processes),
+    max_files: Math.min(global.max_files, topic.max_files),
+    violation_action: global.violation_action === "STOP" ? "STOP" : topic.violation_action,
+  }
+}
+
+function newProgramId(resources: Resources, audience: string) {
+  const base = audience.slice(0, 110) + "-helper"
+  let id = base
+  for (let n = 2; resources.helpers.some((h) => h.id === id); n++) id = base + "-" + n
+  return id
+}
+
+export function sameProgram(a: Helper | undefined, b: Helper) {
+  return a?.filename === b.filename && a.content === b.content
+}
+
+// Edit the service and its credential program in a single draft revision.
+export function withService(
+  resources: Resources,
+  previous?: string,
+  service?: Server,
+  program?: Helper,
+): Resources {
+  const before = resources.servers.find((s) => s.audience === previous)
+  let helpers = resources.helpers
+  let next = service
+  if (service && program) {
+    const original = helpers.find((h) => h.id === program.id)
+    const shared = resources.servers.some((s) => s !== before && s.helper === program.id)
+    if (shared && original && sameProgram(original, program) && original.name !== program.name) {
+      throw new Error("共享程序的名称跟随原文件，修改脚本或文件名后可为副本命名。")
+    }
+    if (!original || (shared && !sameProgram(original, program))) {
+      const id = newProgramId(resources, service.audience)
+      helpers = [...helpers, { ...program, id }]
+      next = { ...service, helper: id }
+    } else {
+      helpers = helpers.map((h) => (h === original ? program : h))
+      next = { ...service, helper: program.id }
+    }
+  }
+  const servers = before
+    ? resources.servers.flatMap((s) => (s === before ? (next ? [next] : []) : [s]))
+    : next
+      ? [...resources.servers, next]
+      : resources.servers
+  if (before?.helper && !servers.some((s) => s.helper === before.helper))
+    helpers = helpers.filter((h) => h.id !== before.helper)
+  return { ...resources, servers, helpers }
 }

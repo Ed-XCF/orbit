@@ -9,7 +9,6 @@ import {
   CircleX,
   FileText,
   FolderClosed,
-  KeyRound,
   LoaderCircle,
   Orbit,
   Plug,
@@ -51,7 +50,7 @@ export function Status({ topic }: { topic: Topic }) {
 }
 
 export function ResourceIcon({ kind }: { kind: Kind }) {
-  const Icon = { skills: Boxes, servers: Plug, helpers: KeyRound }[kind]
+  const Icon = { skills: Boxes, servers: Plug }[kind]
   return (
     <span className={"resource-icon " + kind}>
       <Icon size={19} />
@@ -199,7 +198,12 @@ export function Guide({ close }: { close: () => void }) {
         <h3>配置资源</h3>
         <p>
           一个 Skill 对应一个含 SKILL.md 的目录。可上传脚本和说明文件。MCP
-          服务按目标和工具授权，可绑定独立的 Token Helper。请勿在文件或地址中写入密钥。
+          服务按目标和工具授权。在服务的「服务认证」中选择内置模拟换票、新建或复用换票程序。修改共享程序时，仅当前服务使用新副本。请勿在文件或地址中写入密钥。
+        </p>
+        <h3>执行护栏</h3>
+        <p>
+          在「主题护栏」查看或收紧沙箱权限。出站域名和 MCP
+          目标分别授权，工作目录权限、违规处理和资源上限取更严格的限制。用「测试执行护栏」验证操作是否允许。
         </p>
         <h3>发布与回滚</h3>
         <p>

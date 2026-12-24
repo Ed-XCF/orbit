@@ -30,7 +30,20 @@ public class TopicAccess {
       String observeInput,
       String observeOutput,
       int maxActive,
-      long maxBytes) {
+      long maxBytes,
+      String executionJson,
+      String observeExecutionJson,
+      Long observeMaxBytes,
+      String observeAudience,
+      String observeMcpGrants) {
+    public boolean candidateAllows(String target, String tool) {
+      return McpGrants.permits(observeAudience, observeMcpGrants, target, tool);
+    }
+
+    public boolean permits(String target, String tool) {
+      return McpGrants.permits(audience, mcpGrants, target, tool);
+    }
+
     public boolean retains(Resources prior) {
       return McpGrants.retained(prior, this);
     }
@@ -58,9 +71,10 @@ public class TopicAccess {
       String audience,
       String resourcesId,
       String mcpGrants,
-      long maxBytes) {
+      long maxBytes,
+      String executionJson) {
     public Resources restrictTo(String allowed) {
-      return new Resources(image, skills, allowed, resourcesId, mcpGrants, maxBytes);
+      return new Resources(image, skills, allowed, resourcesId, mcpGrants, maxBytes, executionJson);
     }
 
     public boolean includes(String target) {
@@ -78,7 +92,8 @@ public class TopicAccess {
             current.audience(),
             current.resourcesId(),
             current.mcpGrants(),
-            current.maxBytes())
+            current.maxBytes(),
+            current.executionJson())
         : topics.resources(topic, version).orElseThrow();
   }
 

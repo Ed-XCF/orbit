@@ -1,5 +1,7 @@
 package io.github.orbit.sandbox;
 
+import io.github.orbit.ExecutionPolicy;
+import io.github.orbit.SandboxPath;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
@@ -10,8 +12,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.text.Normalizer;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -46,7 +48,12 @@ public class SnapshotStore {
       long version,
       Engine.Result result,
       Map<String, String> files,
-      long lastEventId) {
+      long lastEventId,
+      List<ExecutionPolicy.Probe> probes) {
+    public Snapshot {
+      probes = probes == null ? List.of() : List.copyOf(probes);
+    }
+
     Snapshot withFiles(Map<String, String> values) {
       return new Snapshot(
           sessionId,
@@ -58,7 +65,8 @@ public class SnapshotStore {
           version,
           result,
           values,
-          lastEventId);
+          lastEventId,
+          probes);
     }
   }
 
@@ -77,25 +85,18 @@ public class SnapshotStore {
       Map<String, String> files) {
     Snapshot convert() {
       return new Snapshot(
-          sessionId, runId, parent, instruction, output, engine, version, result, files, 0);
+          sessionId,
+          runId,
+          parent,
+          instruction,
+          output,
+          engine,
+          version,
+          result,
+          files,
+          0,
+          List.of());
     }
-  }
-
-  static boolean safePath(String path) {
-    if (path == null || path.length() > 512 || !Normalizer.isNormalized(path, Normalizer.Form.NFC))
-      return false;
-    var parts = path.split("/", -1);
-    if (parts.length < 2
-        || parts.length > 32
-        || !(parts[0].equals("worktree") || parts[0].equals("history"))) return false;
-    for (String part : parts) {
-      if (part.isBlank()
-          || part.equals(".")
-          || part.equals("..")
-          || !part.equals(part.strip())
-          || !part.matches("[\\p{L}\\p{M}\\p{N} ._-]{1,128}")) return false;
-    }
-    return true;
   }
 
   static void validateFiles(String engine, Map<String, String> files) throws IOException {
@@ -105,7 +106,7 @@ public class SnapshotStore {
       throw new IOException("Incomplete file set");
     long size = 0;
     for (var entry : files.entrySet()) {
-      if (!safePath(entry.getKey()) || entry.getValue() == null)
+      if (!SandboxPath.valid(entry.getKey()) || entry.getValue() == null)
         throw new IOException("Invalid file path or content");
       size += entry.getValue().getBytes(StandardCharsets.UTF_8).length;
       if (size > 8388608) throw new IOException("File limit exceeded");

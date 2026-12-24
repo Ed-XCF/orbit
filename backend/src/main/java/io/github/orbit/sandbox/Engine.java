@@ -1,6 +1,7 @@
 package io.github.orbit.sandbox;
 
 import io.github.orbit.EngineName;
+import io.github.orbit.ExecutionPolicy;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,7 @@ public interface Engine {
       long guardVersion,
       long memoryVersion,
       long maxBytes,
+      ExecutionPolicy execution,
       boolean warm,
       boolean resume,
       String image,
@@ -71,9 +73,15 @@ public interface Engine {
   record Fragment(long sequence, String text) {}
 
   record Report(
-      Result result, boolean started, List<Fragment> fragments, long lastEventId, boolean denied) {
+      Result result,
+      boolean started,
+      List<Fragment> fragments,
+      long lastEventId,
+      boolean denied,
+      ExecutionPolicy.Operation violation,
+      List<ExecutionPolicy.Probe> probes) {
     public Report(Result result, boolean started, List<Fragment> fragments, long lastEventId) {
-      this(result, started, fragments, lastEventId, false);
+      this(result, started, fragments, lastEventId, false, null, List.of());
     }
 
     public String checkedOutput(Result expected, long cursor) {

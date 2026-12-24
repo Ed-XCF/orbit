@@ -1,5 +1,6 @@
 package io.github.orbit.topic;
 
+import io.github.orbit.Constants;
 import io.github.orbit.ServiceCredentials;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -22,7 +23,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/admin/topics")
 @RequiredArgsConstructor
 class TopicController {
-  private static final String TOPIC = "[A-Za-z0-9_-]{1,128}";
   private final ServiceCredentials access;
   private final TopicAdministration service;
   private final TopicCatalog catalog;
@@ -33,13 +33,14 @@ class TopicController {
   }
 
   @GetMapping("/{topic}")
-  TopicCatalog.View read(@PathVariable @Pattern(regexp = TOPIC) String topic) {
+  TopicCatalog.View read(@PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic) {
     return catalog.read(topic);
   }
 
   @GetMapping("/{topic}/releases/{version}")
   TopicCatalog.Configuration release(
-      @PathVariable @Pattern(regexp = TOPIC) String topic, @PathVariable @Positive long version) {
+      @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
+      @PathVariable @Positive long version) {
     return catalog.release(topic, version);
   }
 
@@ -50,21 +51,21 @@ class TopicController {
 
   @PostMapping("/{topic}/draft")
   void save(
-      @PathVariable @Pattern(regexp = TOPIC) String topic,
+      @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @Valid @RequestBody TopicCatalog.Draft change) {
     catalog.save(topic, change);
   }
 
   @PostMapping("/{topic}/discard")
   void discard(
-      @PathVariable @Pattern(regexp = TOPIC) String topic,
+      @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @Valid @RequestBody TopicCatalog.Revision draft) {
     service.discard(topic, draft.revision());
   }
 
   @PostMapping("/{topic}/publish")
   void publish(
-      @PathVariable @Pattern(regexp = TOPIC) String topic,
+      @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @Valid @RequestBody TopicCatalog.Publication publication) {
     catalog.publish(topic, publication);
   }
@@ -72,14 +73,14 @@ class TopicController {
   @PostMapping("/{topic}/releases")
   @ResponseStatus(HttpStatus.CREATED)
   void create(
-      @PathVariable @Pattern(regexp = TOPIC) String topic,
+      @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @Valid @RequestBody TopicAdministration.Release release) {
     service.create(topic, release);
   }
 
   @PostMapping("/{topic}/active")
   void activate(
-      @PathVariable @Pattern(regexp = TOPIC) String topic,
+      @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @Valid @RequestBody TopicAdministration.Activation activation) {
     service.activate(topic, activation);
   }

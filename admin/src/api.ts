@@ -1,4 +1,14 @@
-import type { Catalog, Config, Policies, Policy, SampleResult, View } from "./model"
+import type {
+  Catalog,
+  Config,
+  ExecutionTrial,
+  ExecutionResult,
+  Observation,
+  Policies,
+  Policy,
+  SampleResult,
+  View,
+} from "./model"
 
 export function apiFor(token: string, onExpired: () => void) {
   async function request<T>(path: string, data?: unknown): Promise<T> {
@@ -47,6 +57,14 @@ export function apiFor(token: string, onExpired: () => void) {
     createPolicy: (policy: Policy) => request<void>("policies", policy),
     test: (version: number, sample: { input: string; output: string; audience: string }) =>
       request<SampleResult>("policies/" + version + "/test", sample),
+    observations: (version: number, topicId?: string) =>
+      request<{ hits: Observation[] }>(
+        "execution_observations?version=" +
+          version +
+          (topicId ? "&topic_id=" + encodeURIComponent(topicId) : ""),
+      ),
+    testExecution: (version: number, trial: ExecutionTrial) =>
+      request<ExecutionResult>("policies/" + version + "/execution_test", trial),
     apply: (version: number, observe_version: number | null, current: Policies) =>
       request<void>("policies/active", {
         version,

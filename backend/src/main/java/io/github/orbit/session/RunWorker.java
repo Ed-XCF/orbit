@@ -1,11 +1,13 @@
 package io.github.orbit.session;
 
+import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice;
 import io.github.orbit.sandbox.Engine;
 import io.github.orbit.sandbox.SimulationClock;
 import io.github.orbit.sandbox.SnapshotStore;
 import io.github.orbit.sandbox.SnapshotStore.Snapshot;
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -151,7 +153,8 @@ class RunWorker implements Runnable {
       SessionService.Session session,
       String output,
       Engine.Result result,
-      long lastEventId)
+      long lastEventId,
+      List<ExecutionPolicy.Probe> probes)
       throws IOException {
     var files = engine.files(run.sandboxId(), previous(run, session), output);
     return new Snapshot(
@@ -164,7 +167,8 @@ class RunWorker implements Runnable {
         session.bindingVersion(),
         result,
         files,
-        lastEventId);
+        lastEventId,
+        probes);
   }
 
   private void advance(Run run, SessionService.Session session) throws IOException {
@@ -200,7 +204,8 @@ class RunWorker implements Runnable {
         if (status.result() == Engine.Result.RUNNING
             && simulation.isEmpty()
             && runs.due(run.runId())) {
-          var checkpoint = snapshot(run, session, "", Engine.Result.RUNNING, run.internalCursor());
+          var checkpoint =
+              snapshot(run, session, "", Engine.Result.RUNNING, run.internalCursor(), List.of());
           transitions.checkpoint(run, storage.save(checkpoint));
         }
       }
@@ -214,7 +219,13 @@ class RunWorker implements Runnable {
           String output = report.checkedOutput(run.engineResult(), run.internalCursor());
           upload =
               storage.stage(
-                  snapshot(run, session, output, run.engineResult(), report.lastEventId()));
+                  snapshot(
+                      run,
+                      session,
+                      output,
+                      run.engineResult(),
+                      report.lastEventId(),
+                      report.probes()));
         }
         var saved = upload.snapshot();
         if (saved.result() != run.engineResult()

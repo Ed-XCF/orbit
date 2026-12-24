@@ -7,7 +7,8 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     proxy: {
-      "^/admin/(topics|policies)(/|$)": process.env.ORBIT_URL ?? "http://127.0.0.1:8080",
+      "^/admin/(topics|policies|execution_observations)([/?]|$)":
+        process.env.ORBIT_URL ?? "http://127.0.0.1:8080",
     },
   },
 })

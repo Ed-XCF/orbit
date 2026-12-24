@@ -46,6 +46,12 @@ class PolicyController {
     return service.test(version, sample);
   }
 
+  @PostMapping("/{version}/execution_test")
+  PolicyService.Result testExecution(
+      @PathVariable @Positive long version, @Valid @RequestBody PolicyService.Trial trial) {
+    return service.testExecution(version, trial);
+  }
+
   @PostMapping("/active")
   void activate(@Valid @RequestBody PolicyService.Selection selection) {
     service.activate(selection);

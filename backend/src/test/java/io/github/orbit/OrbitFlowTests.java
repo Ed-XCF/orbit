@@ -46,6 +46,7 @@ import tools.jackson.databind.json.JsonMapper;
     })
 class OrbitFlowTests {
   @LocalServerPort int port;
+  private final String owner = "user-" + UUID.randomUUID();
   final HttpClient http = HttpClient.newHttpClient();
   final JsonMapper json = new JsonMapper();
 
@@ -71,20 +72,20 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String path = "/sessions/" + open() + "/runs";
     String id =
-        json.readTree(call(path, input, "first", "alice", null).body()).get("run_id").asString();
+        json.readTree(call(path, input, "first", owner, null).body()).get("run_id").asString();
     for (int i = 0; i < 5; i++) worker.run();
     db.sql("update orbit_guard set available=false").update();
     try {
-      assertThat(call(path, input, "retry", "alice", null).statusCode()).isEqualTo(503);
-      assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).statusCode())
+      assertThat(call(path, input, "retry", owner, null).statusCode()).isEqualTo(503);
+      assertThat(call("/runs/" + id + "/events/stream", null, null, owner, null).statusCode())
           .isEqualTo(503);
-      assertThat(call("/runs/" + id + "/artifacts/report", null, null, "alice", null).statusCode())
+      assertThat(call("/runs/" + id + "/artifacts/report", null, null, owner, null).statusCode())
           .isEqualTo(503);
-      assertThat(call(path, input, "first", "alice", null).body()).contains(id);
+      assertThat(call(path, input, "first", owner, null).body()).contains(id);
     } finally {
       db.sql("update orbit_guard set available=true").update();
     }
-    assertThat(call(path, input, "retry", "alice", null).statusCode()).isEqualTo(202);
+    assertThat(call(path, input, "retry", owner, null).statusCode()).isEqualTo(202);
   }
 
   @Test
@@ -99,7 +100,7 @@ class OrbitFlowTests {
         .update();
     db.sql("update orbit_guard set active_version=10,observe_version=11").update();
     try {
-      assertThat(call(path, input, "mandatory", "alice", null).statusCode()).isEqualTo(422);
+      assertThat(call(path, input, "mandatory", owner, null).statusCode()).isEqualTo(422);
       assertThat(
               db.sql("select count(*) from orbit_run where session_id=?")
                   .param(session)
@@ -107,7 +108,7 @@ class OrbitFlowTests {
                   .single())
           .isZero();
       String observed = json.writeValueAsString(java.util.Map.of("input", "分析"));
-      assertThat(call(path, observed, "candidate", "alice", null).statusCode()).isEqualTo(202);
+      assertThat(call(path, observed, "candidate", owner, null).statusCode()).isEqualTo(202);
       assertThat(
               db.sql(
                       "select guard_version from orbit_audit where session_id=? and"
@@ -119,7 +120,7 @@ class OrbitFlowTests {
     } finally {
       db.sql("update orbit_guard set active_version=1,observe_version=null").update();
     }
-    assertThat(call("/sessions/" + open() + "/runs", input, "rollback", "alice", null).statusCode())
+    assertThat(call("/sessions/" + open() + "/runs", input, "rollback", owner, null).statusCode())
         .isEqualTo(202);
   }
 
@@ -143,7 +144,7 @@ class OrbitFlowTests {
   }
 
   String open() throws Exception {
-    var result = call("/sessions", "{\"topic_id\":\"finance\"}", null, "alice", null);
+    var result = call("/sessions", "{\"topic_id\":\"finance\"}", null, owner, null);
     assertThat(result.statusCode()).isEqualTo(201);
     return json.readTree(result.body()).get("session_id").asString();
   }
@@ -151,11 +152,19 @@ class OrbitFlowTests {
   String input = "{\"input\":\"核对发票\"}";
 
   @Test
+  void quotedCredentialCannotEnterMemory() throws Exception {
+    String path = "/sessions/" + open() + "/runs";
+    String body =
+        json.writeValueAsString(java.util.Map.of("input", "记住：{\"token\":\"fixture-value\"}"));
+    assertThat(call(path, body, "quoted", owner, null).statusCode()).isEqualTo(422);
+  }
+
+  @Test
   void exclusiveAdmissionAndCancellation() throws Exception {
     String path = "/sessions/" + open() + "/runs";
-    assertThat(call(path, input, null, "alice", null).statusCode()).isEqualTo(422);
+    assertThat(call(path, input, null, owner, null).statusCode()).isEqualTo(422);
     assertThat(call(path, input, "a", "bob", null).statusCode()).isEqualTo(404);
-    assertThat(call(path, "{\"input\":\"password=secret\"}", "a", "alice", null).statusCode())
+    assertThat(call(path, "{\"input\":\"password=secret\"}", "a", owner, null).statusCode())
         .isEqualTo(422);
     try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
       var start = new CyclicBarrier(2);
@@ -165,7 +174,7 @@ class OrbitFlowTests {
             pool.submit(
                 () -> {
                   start.await();
-                  return call(path, input, key, "alice", null);
+                  return call(path, input, key, owner, null);
                 }));
       var first = results.get(0).get();
       var second = results.get(1).get();
@@ -173,15 +182,15 @@ class OrbitFlowTests {
           .containsExactlyInAnyOrder(202, 409);
       String key = first.statusCode() == 202 ? "a" : "b";
       String id = json.readTree((key.equals("a") ? first : second).body()).get("run_id").asString();
-      assertThat(call(path, input, key, "alice", null).body()).contains(id);
-      assertThat(call(path, "{\"input\":\"changed\"}", key, "alice", null).statusCode())
+      assertThat(call(path, input, key, owner, null).body()).contains(id);
+      assertThat(call(path, "{\"input\":\"changed\"}", key, owner, null).statusCode())
           .isEqualTo(409);
       String run = "/runs/" + id;
       assertThat(call(run + "/cancel", "", null, "bob", null).statusCode()).isEqualTo(404);
-      assertThat(call(run + "/cancel", "", null, "alice", null).body()).contains("CANCELLED");
-      assertThat(call(path, input, "new", "alice", null).statusCode()).isEqualTo(202);
-      assertThat(call(run + "/cancel", "", null, "alice", null).body()).contains("CANCELLED");
-      assertThat(call(path, input, "another", "alice", null).statusCode()).isEqualTo(409);
+      assertThat(call(run + "/cancel", "", null, owner, null).body()).contains("CANCELLED");
+      assertThat(call(path, input, "new", owner, null).statusCode()).isEqualTo(202);
+      assertThat(call(run + "/cancel", "", null, owner, null).body()).contains("CANCELLED");
+      assertThat(call(path, input, "another", owner, null).statusCode()).isEqualTo(409);
     }
   }
 
@@ -189,7 +198,7 @@ class OrbitFlowTests {
   void durableCompletionAndReplay(@Autowired ApplicationContext context) throws Exception {
     String session = open();
     String path = "/sessions/" + session + "/runs";
-    var accepted = call(path, input, "run-one", "alice", null);
+    var accepted = call(path, input, "run-one", owner, null);
     assertThat(accepted.statusCode()).isEqualTo(202);
     String id = json.readTree(accepted.body()).get("run_id").asString();
     String run = "/runs/" + id;
@@ -197,22 +206,22 @@ class OrbitFlowTests {
     assertThat(call(stream, null, null, "bob", null).statusCode()).isEqualTo(404);
     var worker = context.getBean("runWorker", Runnable.class);
     for (int i = 0; i < 10; i++) worker.run();
-    assertThat(call(run, null, null, "alice", null).body()).contains("COMPLETED");
-    String events = call(stream, null, null, "alice", null).body();
+    assertThat(call(run, null, null, owner, null).body()).contains("COMPLETED");
+    String events = call(stream, null, null, owner, null).body();
     assertThat(events)
         .contains("run.started", "message.delta", "**** 1234", "run.completed")
         .doesNotContain("62220200");
     String artifact = run + "/artifacts/report";
     assertThat(call(artifact, null, null, "bob", null).statusCode()).isEqualTo(404);
-    var download = call(artifact, null, null, "alice", null);
+    var download = call(artifact, null, null, owner, null);
     assertThat(download.statusCode()).isEqualTo(200);
     assertThat(download.body()).contains("**** 1234").doesNotContain("62220200", "核对发票");
-    String replay = call(stream, null, null, "alice", "2").body();
+    String replay = call(stream, null, null, owner, "2").body();
     assertThat(replay)
         .containsOnlyOnce("run.completed")
         .doesNotContain("message.delta", "run.started");
-    assertThat(call(path, input, "run-one", "alice", null).body()).contains(id, "COMPLETED");
-    assertThat(call(path, input, "run-two", "alice", null).statusCode()).isEqualTo(202);
+    assertThat(call(path, input, "run-one", owner, null).body()).contains(id, "COMPLETED");
+    assertThat(call(path, input, "run-two", owner, null).statusCode()).isEqualTo(202);
   }
 
   static final String schema = "orbit_test_" + UUID.randomUUID().toString().replace("-", "");
@@ -246,6 +255,7 @@ class OrbitFlowTests {
               "002_lifecycle.sql",
               "003_guardrails.sql",
               "004_admin.sql",
+              "006_execution.sql",
               "simulation.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
@@ -259,7 +269,7 @@ class OrbitFlowTests {
   @Test
   void savingFailureKeepsSessionBusy(@Autowired ApplicationContext context) throws Exception {
     String path = "/sessions/" + open() + "/runs";
-    var accepted = call(path, input, "first", "alice", null);
+    var accepted = call(path, input, "first", owner, null);
     String id = json.readTree(accepted.body()).get("run_id").asString();
     var worker = context.getBean("runWorker", Runnable.class);
     Path root = storage.resolve("objects");
@@ -268,14 +278,14 @@ class OrbitFlowTests {
     Files.createFile(root);
     try {
       for (int i = 0; i < 8; i++) worker.run();
-      assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
-      assertThat(call(path, input, "second", "alice", null).statusCode()).isEqualTo(409);
+      assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("SAVING");
+      assertThat(call(path, input, "second", owner, null).statusCode()).isEqualTo(409);
     } finally {
       Files.delete(root);
       if (Files.exists(backup)) Files.move(backup, root);
     }
     worker.run();
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("COMPLETED");
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("COMPLETED");
   }
 
   @Test
@@ -285,7 +295,7 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
-        json.readTree(call("/sessions/" + session + "/runs", input, "first", "alice", null).body())
+        json.readTree(call("/sessions/" + session + "/runs", input, "first", owner, null).body())
             .get("run_id")
             .asString();
     String stream = "/runs/" + id + "/events/stream";
@@ -315,19 +325,19 @@ class OrbitFlowTests {
                 .query(Integer.class)
                 .single())
         .isOne();
-    assertThat(call(stream, null, null, "alice", null).body()).containsOnlyOnce("run.completed");
-    assertThat(call(stream, null, null, "alice", "99").statusCode()).isEqualTo(409);
+    assertThat(call(stream, null, null, owner, null).body()).containsOnlyOnce("run.completed");
+    assertThat(call(stream, null, null, owner, "99").statusCode()).isEqualTo(409);
     db.sql(
             "update orbit_topic set block_output=true,policy_version=policy_version+1 where"
                 + " topic_id='finance'")
         .update();
     try {
-      assertThat(call(stream, null, null, "alice", null).body())
+      assertThat(call(stream, null, null, owner, null).body())
           .contains("内容已拦截")
           .doesNotContain("**** 1234");
       db.sql("update orbit_topic set enabled=false where topic_id='finance'").update();
-      assertThat(call(stream, null, null, "alice", null).statusCode()).isEqualTo(403);
-      assertThat(call("/runs/" + id, null, null, "alice", null).statusCode()).isEqualTo(403);
+      assertThat(call(stream, null, null, owner, null).statusCode()).isEqualTo(403);
+      assertThat(call("/runs/" + id, null, null, owner, null).statusCode()).isEqualTo(403);
     } finally {
       db.sql(
               "update orbit_topic set"
@@ -344,15 +354,15 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
-        json.readTree(call("/sessions/" + session + "/runs", input, "a", "alice", null).body())
+        json.readTree(call("/sessions/" + session + "/runs", input, "a", owner, null).body())
             .get("run_id")
             .asString();
     worker.run();
     worker.run();
-    assertThat(call("/runs/" + id + "/cancel", "", null, "alice", null).body())
+    assertThat(call("/runs/" + id + "/cancel", "", null, owner, null).body())
         .contains("CANCELLING");
     worker.run();
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("CANCELLED");
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("CANCELLED");
     assertThat(
             db.sql("select snapshot_id is null from orbit_session where session_id=?")
                 .param(session)
@@ -375,12 +385,11 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
-        json.readTree(
-                call("/sessions/" + session + "/runs", input, "disable", "alice", null).body())
+        json.readTree(call("/sessions/" + session + "/runs", input, "disable", owner, null).body())
             .get("run_id")
             .asString();
     for (int i = 0; i < 4; i++) worker.run();
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("SAVING");
     db.sql("update orbit_topic set enabled=false where topic_id='finance'").update();
     try {
       worker.run();
@@ -393,8 +402,8 @@ class OrbitFlowTests {
     } finally {
       db.sql("update orbit_topic set enabled=true where topic_id='finance'").update();
     }
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("BLOCKED");
-    assertThat(call("/runs/" + id + "/artifacts/report", null, null, "alice", null).statusCode())
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("BLOCKED");
+    assertThat(call("/runs/" + id + "/artifacts/report", null, null, owner, null).statusCode())
         .isEqualTo(403);
   }
 
@@ -404,7 +413,7 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
-        json.readTree(call("/sessions/" + session + "/runs", input, "commit", "alice", null).body())
+        json.readTree(call("/sessions/" + session + "/runs", input, "commit", owner, null).body())
             .get("run_id")
             .asString();
     for (int i = 0; i < 4; i++) worker.run();
@@ -414,7 +423,7 @@ class OrbitFlowTests {
         .update();
     try {
       worker.run();
-      assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+      assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("SAVING");
       assertThat(
               db.sql("select count(*) from orbit_event where run_id=?")
                   .param(id)
@@ -428,11 +437,11 @@ class OrbitFlowTests {
     db.sql("alter table simulated_execution rename to disconnected_execution").update();
     try {
       worker.run();
-      assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("COMPLETED");
+      assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("COMPLETED");
     } finally {
       db.sql("alter table disconnected_execution rename to simulated_execution").update();
     }
-    assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).body())
+    assertThat(call("/runs/" + id + "/events/stream", null, null, owner, null).body())
         .containsOnlyOnce("run.completed");
     assertThat(
             db.sql("select count(*) from simulated_execution where run_id=?")
@@ -454,16 +463,16 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
-        json.readTree(call("/sessions/" + session + "/runs", input, "stop", "alice", null).body())
+        json.readTree(call("/sessions/" + session + "/runs", input, "stop", owner, null).body())
             .get("run_id")
             .asString();
     for (int i = 0; i < 3; i++) worker.run();
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("RUNNING");
-    assertThat(call("/runs/" + id + "/cancel", "", null, "alice", null).body())
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("RUNNING");
+    assertThat(call("/runs/" + id + "/cancel", "", null, owner, null).body())
         .contains("CANCELLING");
     worker.run();
     worker.run();
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("CANCELLED");
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("CANCELLED");
   }
 
   @Test
@@ -473,7 +482,7 @@ class OrbitFlowTests {
     var worker = context.getBean("runWorker", Runnable.class);
     String session = open();
     String id =
-        json.readTree(call("/sessions/" + session + "/runs", input, "lost", "alice", null).body())
+        json.readTree(call("/sessions/" + session + "/runs", input, "lost", owner, null).body())
             .get("run_id")
             .asString();
     worker.run();
@@ -488,13 +497,13 @@ class OrbitFlowTests {
     engine.submit(command);
     context.getBean(SimulationClock.class).advance(command);
     worker.run();
-    assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("SAVING");
+    assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("SAVING");
     var tail = engine.query(command, 1).orElseThrow();
     assertThat(tail.fragments()).hasSize(1);
     Assertions.assertThatThrownBy(() -> tail.checkedOutput(tail.result(), 0))
         .isInstanceOf(IllegalStateException.class);
     worker.run();
-    assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).body())
+    assertThat(call("/runs/" + id + "/events/stream", null, null, owner, null).body())
         .containsOnlyOnce("run.completed");
   }
 }

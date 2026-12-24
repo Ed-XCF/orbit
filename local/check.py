@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from console_check import console
+from execution_check import execution
 from lifecycle import audit, memory_policy, platform, policy_switch
 from races import (
     cancellation_in_flight,
@@ -374,6 +375,7 @@ if __name__ == "__main__":
             "platform",
             "cancel",
             "console",
+            "execution",
             "browser",
             "admin",
             "scenario",
@@ -409,6 +411,7 @@ if __name__ == "__main__":
                 "002_lifecycle.sql",
                 "003_guardrails.sql",
                 "004_admin.sql",
+                "006_execution.sql",
                 "local.sql",
             ):
                 sql(Path("sql", file).read_text())
@@ -473,6 +476,8 @@ if __name__ == "__main__":
                 administration()
             if only in (None, "scenario"):
                 scenario(root, restart)
+            if only in (None, "execution"):
+                execution(cloud)
             if only in (None, "races"):
                 peer = "http://127.0.0.1:18983"
                 processes.append(

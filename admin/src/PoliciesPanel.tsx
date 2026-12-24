@@ -3,6 +3,7 @@ import { Check, FlaskConical, Plus, ShieldCheck } from "lucide-react"
 import type { Api } from "./api"
 import { split, type Policies, type Policy, type SampleResult } from "./model"
 import { Dialog, Field, Problem, message } from "./ui"
+import { ExecutionPanel, ExecutionFields } from "./ExecutionPanel"
 import { Limits, Rules } from "./TopicEditor"
 
 type Props = {
@@ -88,17 +89,14 @@ export function PoliciesPanel({ api, policies, reload, notify }: Props) {
             <dd>{policy.deny_input || "未设置"}</dd>
             <dt>输出拦截词</dt>
             <dd>{policy.deny_output || "未设置"}</dd>
-            <dt>允许的 MCP 目标</dt>
-            <dd>{policy.audiences.join("、") || "无"}</dd>
             <dt>全局并发上限</dt>
             <dd>{policy.max_active}</dd>
             <dt>每用户并发上限</dt>
             <dd>{policy.max_per_user}</dd>
             <dt>每主题并发上限</dt>
             <dd>{policy.max_per_topic}</dd>
-            <dt>存储上限</dt>
-            <dd>{policy.max_bytes.toLocaleString()} 字节</dd>
           </dl>
+          <ExecutionPanel api={api} watch={v === watch ? watch : null} policy={policy} />
         </div>
       </section>
       {create && (
@@ -133,9 +131,9 @@ export function PoliciesPanel({ api, policies, reload, notify }: Props) {
           >
             <p>
               {action.mode === "apply"
-                ? "策略立即作用于全部主题，并结束现有观察。被撤销的 MCP 目标将无法继续调用。"
+                ? "策略立即作用于全部主题，并结束现有观察。收紧执行权限或资源上限时，超出新范围的在途任务将被停止。"
                 : action.mode === "watch"
-                  ? "观察会记录输入和输出命中情况，替换当前观察版本。生效规则保持不变。"
+                  ? "观察会记录输入、执行和输出护栏的命中情况，替换当前观察版本。生效规则保持不变。"
                   : "停止记录观察规则的命中情况。当前生效版本保持不变。"}
             </p>
           </Dialog>
@@ -170,13 +168,17 @@ function PolicyForm({
         return save({ ...p, audiences })
       }}
     >
+      <h3>输入与输出护栏</h3>
       <Rules value={p} onChange={update} />
+      <h3>执行护栏</h3>
       <Field
         label="允许的 MCP 目标"
         value={targets}
         onChange={(e) => edit(e.target.value)}
-        hint="用逗号分隔目标标识。留空禁用所有外部目标。"
+        hint="用逗号分隔目标标识。留空禁用所有 MCP 目标。"
       />
+      <ExecutionFields value={p.execution} change={(execution) => set({ ...p, execution })} />
+      <h3>并发与存储</h3>
       <Limits value={p} onChange={update} />
       <div className="pair">
         {(["max_per_user", "max_per_topic"] as const).map((k) => (
