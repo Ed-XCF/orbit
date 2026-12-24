@@ -16,19 +16,23 @@ public class AsyncConfiguration {
     executor.setMaxPoolSize(16);
     executor.setQueueCapacity(1000);
     executor.setThreadNamePrefix("orbit-async-");
-    executor.setTaskDecorator(
-        task -> {
-          var snapshot = MDC.getCopyOfContextMap();
-          return () -> {
-            MDC.clear();
-            if (snapshot != null) MDC.setContextMap(snapshot);
-            try {
-              task.run();
-            } finally {
-              MDC.clear();
-            }
-          };
-        });
+    executor.setTaskDecorator(contextDecorator());
     return executor;
+  }
+
+  @Bean
+  public org.springframework.core.task.TaskDecorator contextDecorator() {
+    return task -> {
+      var snapshot = MDC.getCopyOfContextMap();
+      return () -> {
+        MDC.clear();
+        if (snapshot != null) MDC.setContextMap(snapshot);
+        try {
+          task.run();
+        } finally {
+          MDC.clear();
+        }
+      };
+    };
   }
 }

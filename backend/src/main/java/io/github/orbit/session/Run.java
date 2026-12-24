@@ -22,7 +22,8 @@ record Run(
     boolean dispatched,
     Engine.Result engineResult,
     long internalCursor,
-    String snapshotId) {
+    String snapshotId,
+    String archiveId) {
   enum Status {
     QUEUED,
     PREPARING,
@@ -47,6 +48,8 @@ record Run(
   }
 
   enum Audit {
+    INPUT_OBSERVED,
+    OUTPUT_OBSERVED,
     INPUT_BLOCKED,
     OUTPUT_REDACTED,
     OUTPUT_BLOCKED

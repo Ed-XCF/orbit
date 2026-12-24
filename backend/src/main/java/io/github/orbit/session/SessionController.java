@@ -29,7 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @RestController
-@Profile("blackbox")
+@Profile({"local", "simulation"})
 @RequiredArgsConstructor
 class SessionController {
   private final SessionService service;
@@ -37,7 +37,7 @@ class SessionController {
 
   @Configuration
   @ConfigurationProperties("orbit")
-  @Profile("blackbox")
+  @Profile({"local", "simulation"})
   static class Access {
     private byte[] expected;
 

@@ -37,7 +37,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.json.JsonMapper;
 
 @EnabledIfEnvironmentVariable(named = "ORBIT_INTEGRATION", matches = "true")
-@ActiveProfiles("blackbox")
+@ActiveProfiles("simulation")
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {
@@ -168,7 +168,7 @@ class OrbitFlowTests {
         var statement = connection.createStatement()) {
       statement.execute("create schema " + schema);
       statement.execute("set search_path to " + schema);
-      for (String file : List.of("001_orbit.sql", "blackbox.sql")) {
+      for (String file : List.of("001_orbit.sql", "002_lifecycle.sql", "simulation.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
     } catch (SQLException | IOException failure) {

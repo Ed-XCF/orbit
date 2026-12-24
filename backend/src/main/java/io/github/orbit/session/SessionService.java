@@ -23,6 +23,12 @@ class SessionService {
   private final TopicAccess topics;
   private final Guardrails guards;
 
+  @org.springframework.beans.factory.annotation.Value("${orbit.max-active:32}")
+  private int maximum;
+
+  @org.springframework.beans.factory.annotation.Value("${orbit.max-per-user:4}")
+  private int perUser;
+
   @Table("orbit_session")
   record Session(
       @Id String sessionId,
@@ -31,7 +37,10 @@ class SessionService {
       String engine,
       String sandboxId,
       String snapshotId,
-      String blockedReason) {
+      Block blockedReason,
+      Long bindingVersion,
+      Long memoryVersion,
+      String agentSessionId) {
     static String newId() {
       return id("s");
     }
@@ -39,6 +48,25 @@ class SessionService {
     String binding() {
       return sandboxId == null ? id("box") : sandboxId;
     }
+  }
+
+  enum Block {
+    RELEASING
+  }
+
+  void verify(IdentityController.Claim claim) {
+    var state =
+        sessions
+            .verify(
+                claim.sessionId(),
+                claim.runId(),
+                claim.userId(),
+                claim.sandboxId(),
+                claim.audience())
+            .orElseThrow(() -> new ServiceException(NOT_FOUND));
+    if (state == Run.Status.PREPARING) throw new ServiceException(CONFLICT);
+    if (state != Run.Status.RUNNING)
+      throw new ServiceException(org.springframework.http.HttpStatus.FORBIDDEN);
   }
 
   record Created(String sessionId) {}
@@ -73,13 +101,20 @@ class SessionService {
     var policy = authorize(session, user, true);
     var previous = runs.previous(id, key);
     if (previous.isPresent()) return new Admission(previous.get().replay(input), false, false);
-    if (guards.reject(input)) {
+    if (guards.reject(input) || policy.deniesInput(input)) {
       audit(id, null, policy, Run.Audit.INPUT_BLOCKED);
       return new Admission(null, false, true);
     }
-    if (session.blockedReason() != null || runs.busy(id)) throw new ServiceException(CONFLICT);
+    if (session.blockedReason() != null
+        || runs.busy(id)
+        || (session.sandboxId() != null && sessions.isUnknown(session.sandboxId())))
+      throw new ServiceException(CONFLICT);
+    runs.quotaLock();
+    if (runs.exhausted(user, maximum, perUser))
+      throw new ServiceException(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS);
     String run = Run.newId();
     runs.admit(run, id, MDC.get("requestId"), key, input, policy.policyVersion());
+    if (policy.observesInput(input)) audit(id, run, policy, Run.Audit.INPUT_OBSERVED);
     return new Admission(
         new Run.View(run, id, Run.Status.QUEUED, Run.Delivery.PENDING), true, false);
   }

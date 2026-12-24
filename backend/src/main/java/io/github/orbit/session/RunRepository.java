@@ -8,6 +8,78 @@ import org.springframework.data.jdbc.repository.query.Query;
 import org.springframework.data.repository.Repository;
 
 interface RunRepository extends Repository<Run, String> {
+  @Modifying
+  @Query(
+      """
+      insert into orbit_checkpoint(run_id,object_id) values(:id,:key)
+      on conflict(run_id) do update set object_id=excluded.object_id,saved_at=now()
+      """)
+  void checkpoint(String id, String key);
+
+  @Query(
+      "select not exists(select 1 from orbit_checkpoint where run_id=:id and"
+          + " saved_at>now()-interval '10 seconds')")
+  boolean due(String id);
+
+  @Query("select id from orbit_capacity where id=1 for update")
+  int quotaLock();
+
+  @Query(
+      """
+      select count(*)>=:maximum or count(*) filter(where s.user_id=:user)>=:perUser
+      from orbit_run r join orbit_session s using(session_id)
+      where r.status not in ('COMPLETED','CANCELLED','FAILED')
+      """)
+  boolean exhausted(String user, int maximum, int perUser);
+
+  @Query(
+      """
+      select * from orbit_run where status in ('COMPLETED','CANCELLED','FAILED')
+      and archive_id is null and updated_at<now()-:age*interval '1 second' order by updated_at limit 32
+      """)
+  List<Run> cold(long age);
+
+  record AuditEntry(
+      String runId,
+      String requestId,
+      long policyVersion,
+      Run.Audit action,
+      java.time.Instant occurred) {}
+
+  @Query(
+      "select run_id,request_id,policy_version,action,created_at as occurred from orbit_audit where"
+          + " run_id in (:ids) order by created_at")
+  List<AuditEntry> audits(List<String> ids);
+
+  @Query("select * from orbit_event where run_id in (:ids) order by sequence")
+  List<EventStream.Event> archiveEvents(List<String> ids);
+
+  @Query(
+      "select session_id from orbit_run where session_id in (:ids) and status not in"
+          + " ('COMPLETED','CANCELLED','FAILED')")
+  List<String> busySessions(List<String> ids);
+
+  @Modifying
+  @Query("update orbit_run set archive_id=:key where run_id=:id")
+  void archived(String id, String key);
+
+  @Modifying
+  @Query("delete from orbit_event where run_id=:id")
+  void evictEvents(String id);
+
+  @Modifying
+  @Query("delete from orbit_audit where run_id=:id")
+  void evictAudits(String id);
+
+  @Query(
+      "select * from orbit_run where status='COMPLETED' and not memory_processed order by"
+          + " updated_at limit 32 for update skip locked")
+  List<Run> pendingMemory();
+
+  @Modifying
+  @Query("update orbit_run set memory_processed=true where run_id=:run")
+  void processed(String run);
+
   @Query("select * from orbit_run where run_id=:id")
   Optional<Run> read(String id);
 
@@ -75,6 +147,10 @@ interface RunRepository extends Repository<Run, String> {
   @Modifying
   @Query("update orbit_run set dispatched=true,updated_at=now() where run_id=:id")
   void markDispatched(String id);
+
+  @Modifying
+  @Query("update orbit_run set internal_cursor=:cursor where run_id=:id")
+  void progress(String id, long cursor);
 
   @Modifying
   @Query(

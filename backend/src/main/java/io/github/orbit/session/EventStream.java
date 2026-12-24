@@ -18,8 +18,28 @@ class EventStream {
   private final RunRepository runs;
   private final Guardrails guards;
   private final ObjectMapper json;
+  private final java.util.Optional<io.github.orbit.sandbox.SnapshotStore> store;
 
-  record Event(long sequence, Run.Kind kind, String content) {}
+  record Archive(
+      String runId,
+      java.util.List<Event> events,
+      java.util.List<RunRepository.AuditEntry> audits) {}
+
+  private java.util.List<Event> history(String id, long cursor) {
+    var online = runs.events(id, cursor);
+    if (!online.isEmpty()) return online;
+    var run = sessions.find(id, false);
+    if (run.archiveId() == null) return online;
+    try {
+      var archive = store.orElseThrow().load(run.archiveId(), Archive.class);
+      if (!id.equals(archive.runId())) throw new IOException("Archive mismatch");
+      return archive.events().stream().filter(e -> e.sequence() > cursor).toList();
+    } catch (IOException e) {
+      throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+  }
+
+  record Event(String runId, long sequence, Run.Kind kind, String content) {}
 
   record Payload(String runId, String text) {}
 
@@ -28,7 +48,7 @@ class EventStream {
     if (!cursor.matches("[0-9]{1,18}"))
       throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     long start = Long.parseLong(cursor);
-    long end = runs.cursor(id);
+    long end = history(id, 0).stream().mapToLong(Event::sequence).max().orElse(0);
     if (start > end) throw new ServiceException(HttpStatus.CONFLICT);
     return start;
   }
@@ -37,14 +57,14 @@ class EventStream {
     long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
     while (System.nanoTime() - deadline < 0) {
       var run = sessions.find(id, false);
-      var batch = runs.events(id, cursor);
+      var batch = history(id, cursor);
       try {
         var policy = sessions.currentPolicy(run, user);
         for (var event : batch) {
           String text =
               event.content() == null
                   ? null
-                  : guards.display(event.content(), policy.blockOutput());
+                  : guards.display(event.content(), policy.blocked(event.content()));
           String data = json.writeValueAsString(new Payload(id, text));
           String frame =
               "id: "

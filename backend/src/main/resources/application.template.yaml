@@ -47,9 +47,23 @@ springdoc:
 spring:
   config:
     activate:
-      on-profile: blackbox
+      on-profile: local | simulation
 orbit:
   service-token: ${ORBIT_SERVICE_TOKEN}
   object-root: ${ORBIT_OBJECT_ROOT}
   worker-enabled: true
   poll-ms: 250
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+orbit:
+  agent-url: ${ORBIT_AGENT_URL:http://127.0.0.1:18982}
+  agent-token: ${ORBIT_AGENT_TOKEN}
+  identity-token: ${ORBIT_IDENTITY_TOKEN}
+  idle-seconds: 1800
+  archive-seconds: 604800
+  max-active: 32
+  max-per-user: 4

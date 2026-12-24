@@ -16,11 +16,11 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
-@Profile("blackbox")
+@Profile({"local", "simulation"})
 @RequiredArgsConstructor
 public class SnapshotStore {
   @Component
-  @Profile("blackbox")
+  @Profile({"local", "simulation"})
   @ConfigurationProperties(prefix = "orbit")
   static class Storage {
     @Setter Path objectRoot;
@@ -35,9 +35,12 @@ public class SnapshotStore {
       String parent,
       String instruction,
       String output,
-      Engine.Result result) {}
+      String engine,
+      long version,
+      Engine.Result result,
+      java.util.Map<String, String> files) {}
 
-  public String save(Snapshot snapshot) throws IOException {
+  public String save(Object snapshot) throws IOException {
     byte[] bytes = mapper.writeValueAsBytes(snapshot);
     String key = digest(bytes);
     Path root = storage.objectRoot;
@@ -53,15 +56,23 @@ public class SnapshotStore {
     } finally {
       Files.deleteIfExists(temporary);
     }
-    read(key, snapshot.sessionId());
+    bytes(key);
     return key;
   }
 
-  public Snapshot read(String key, String session) throws IOException {
+  private byte[] bytes(String key) throws IOException {
     if (!key.matches("[0-9a-f]{64}")) throw new IOException("Invalid snapshot key");
     byte[] bytes = Files.readAllBytes(storage.objectRoot.resolve(key));
     if (!key.equals(digest(bytes))) throw new IOException("Corrupt snapshot");
-    Snapshot snapshot = mapper.readValue(bytes, Snapshot.class);
+    return bytes;
+  }
+
+  public <T> T load(String key, Class<T> type) throws IOException {
+    return mapper.readValue(bytes(key), type);
+  }
+
+  public Snapshot read(String key, String session) throws IOException {
+    Snapshot snapshot = load(key, Snapshot.class);
     if (!snapshot.sessionId().equals(session)) throw new IOException("Snapshot ownership mismatch");
     return snapshot;
   }

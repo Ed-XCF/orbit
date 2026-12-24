@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("blackbox")
+@Profile("simulation")
 @RequiredArgsConstructor
 class SimulatedEngine implements Engine, SimulationClock {
   private final ExecutionRepository executions;

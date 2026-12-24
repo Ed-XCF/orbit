@@ -32,3 +32,5 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
       - run: ./mvnw -B verify
+      - run: python3 local/check.py
+        working-directory: .

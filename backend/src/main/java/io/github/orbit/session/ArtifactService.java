@@ -10,7 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("blackbox")
+@Profile({"local", "simulation"})
 @RequiredArgsConstructor
 class ArtifactService {
   private final SessionService sessions;
@@ -24,9 +24,11 @@ class ArtifactService {
       var snapshot = storage.read(run.snapshotId(), run.sessionId());
       if (!id.equals(snapshot.runId())) throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);
       var policy = sessions.currentPolicy(run, user);
-      if (run.delivery() == Run.Delivery.BLOCKED || policy.blockOutput())
+      var report = snapshot.files().get("worktree/report.txt");
+      if (report == null) throw new ServiceException(HttpStatus.NOT_FOUND);
+      if (run.delivery() == Run.Delivery.BLOCKED || policy.blocked(report) || guards.reject(report))
         throw new ServiceException(HttpStatus.FORBIDDEN);
-      return guards.display(snapshot.output(), false);
+      return guards.display(report, false);
     } catch (IOException failure) {
       throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);
     }
