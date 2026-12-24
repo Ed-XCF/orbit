@@ -1,6 +1,8 @@
 package io.github.orbit.sandbox;
 
+import io.github.orbit.EngineName;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
@@ -11,6 +13,22 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 class SimulatedEngine implements Engine, SimulationClock {
   private final ExecutionRepository executions;
+
+  public EngineName name() {
+    return EngineName.SIMULATOR;
+  }
+
+  public boolean prepare(String box, Setup setup) {
+    return true;
+  }
+
+  public void terminate(String box) {
+    /* No live process in deterministic tests. */
+  }
+
+  public Map<String, String> files(String box, Map<String, String> previous, String output) {
+    return Map.of("worktree/report.txt", output);
+  }
 
   @Override
   public Report submit(Command command) {

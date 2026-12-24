@@ -1,5 +1,5 @@
 BEGIN;
-INSERT INTO orbit_topic(topic_id,engine) VALUES ('finance','simulator');
+INSERT INTO orbit_topic(topic_id,engine) VALUES ('finance','SIMULATOR');
 INSERT INTO orbit_member VALUES ('finance','alice'),('finance','bob');
 CREATE TABLE simulated_execution (
  run_id text PRIMARY KEY, sandbox_id text NOT NULL, input_text text,

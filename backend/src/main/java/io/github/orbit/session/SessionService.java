@@ -3,6 +3,7 @@ package io.github.orbit.session;
 import static org.springframework.http.HttpStatus.CONFLICT;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
 
+import io.github.orbit.EngineName;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.topic.TopicAccess;
@@ -10,12 +11,15 @@ import io.github.orbit.topic.TopicAccess.Policy;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.MDC;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@EnableConfigurationProperties(SessionSettings.class)
 @RequiredArgsConstructor
 class SessionService {
   private final RunRepository runs;
@@ -23,22 +27,19 @@ class SessionService {
   private final TopicAccess topics;
   private final Guardrails guards;
 
-  @org.springframework.beans.factory.annotation.Value("${orbit.max-active:32}")
-  private int maximum;
-
-  @org.springframework.beans.factory.annotation.Value("${orbit.max-per-user:4}")
-  private int perUser;
+  private final SessionSettings settings;
 
   @Table("orbit_session")
   record Session(
       @Id String sessionId,
       String topicId,
       String userId,
-      String engine,
+      EngineName engine,
       String sandboxId,
       String snapshotId,
       Block blockedReason,
       Long bindingVersion,
+      Long guardVersion,
       Long memoryVersion,
       String agentSessionId) {
     static String newId() {
@@ -54,19 +55,40 @@ class SessionService {
     RELEASING
   }
 
-  void verify(IdentityController.Claim claim) {
-    var state =
-        sessions
-            .verify(
-                claim.sessionId(),
-                claim.runId(),
-                claim.userId(),
-                claim.sandboxId(),
-                claim.audience())
-            .orElseThrow(() -> new ServiceException(NOT_FOUND));
-    if (state == Run.Status.PREPARING) throw new ServiceException(CONFLICT);
-    if (state != Run.Status.RUNNING)
-      throw new ServiceException(org.springframework.http.HttpStatus.FORBIDDEN);
+  private final ExecutionAccess execution;
+
+  Run claim(IdentityController.Claim claim, boolean lock) {
+    var session = session(claim.sessionId(), lock);
+    if (!session.userId().equals(claim.userId())) throw new ServiceException(NOT_FOUND);
+    if (!claim.sandboxId().equals(session.sandboxId()) || session.blockedReason() != null)
+      throw new ServiceException(HttpStatus.FORBIDDEN);
+    var run =
+        (lock ? runs.lock(claim.runId()) : runs.read(claim.runId()))
+            .filter(r -> r.matches(session) && r.dispatched())
+            .orElseThrow(() -> new ServiceException(HttpStatus.FORBIDDEN));
+    if (execution
+        .evaluate(session, run, lock)
+        .filter(d -> claim.audience().equals(d.pinned().audience()))
+        .isEmpty()) throw new ServiceException(HttpStatus.FORBIDDEN);
+    if (run.status() == Run.Status.PREPARING && run.canDispatch())
+      throw new ServiceException(CONFLICT);
+    if (run.status() != Run.Status.RUNNING
+        || !sessions.readyFor(
+            claim.sandboxId(), session.sessionId(), run.policyVersion(), run.guardVersion()))
+      throw new ServiceException(HttpStatus.FORBIDDEN);
+    return run;
+  }
+
+  @Transactional(rollbackFor = Exception.class)
+  public void grant(IdentityController.Claim claim) {
+    var run = claim(claim, true);
+    audit(
+        run.sessionId(),
+        run.runId(),
+        run.policyVersion(),
+        run.guardVersion(),
+        Run.Audit.TICKET_ALLOWED,
+        Run.Rule.BINDING);
   }
 
   record Created(String sessionId) {}
@@ -101,8 +123,19 @@ class SessionService {
     var policy = authorize(session, user, true);
     var previous = runs.previous(id, key);
     if (previous.isPresent()) return new Admission(previous.get().replay(input), false, false);
-    if (guards.reject(input) || policy.deniesInput(input)) {
-      audit(id, null, policy, Run.Audit.INPUT_BLOCKED);
+    var rules = guards.current(true);
+    if (policy.engine() != EngineName.SIMULATOR && !rules.allows(policy.audience()))
+      throw new ServiceException(HttpStatus.FORBIDDEN);
+    if (guards.reject(input) || policy.deniesInput(input) || rules.deniesInput(input)) {
+      audit(
+          id,
+          null,
+          policy.policyVersion(),
+          rules.version(),
+          Run.Audit.INPUT_BLOCKED,
+          guards.reject(input)
+              ? Run.Rule.CREDENTIAL
+              : policy.deniesInput(input) ? Run.Rule.TOPIC : Run.Rule.GLOBAL);
       return new Admission(null, false, true);
     }
     if (session.blockedReason() != null
@@ -110,17 +143,46 @@ class SessionService {
         || (session.sandboxId() != null && sessions.isUnknown(session.sandboxId())))
       throw new ServiceException(CONFLICT);
     runs.quotaLock();
-    if (runs.exhausted(user, maximum, perUser))
-      throw new ServiceException(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS);
-    String run = Run.newId();
-    runs.admit(run, id, MDC.get("requestId"), key, input, policy.policyVersion());
-    if (policy.observesInput(input)) audit(id, run, policy, Run.Audit.INPUT_OBSERVED);
+    if (runs.exhausted(
+        user,
+        session.topicId(),
+        Math.min(settings.maxActive(), rules.maxActive()),
+        Math.min(settings.maxPerUser(), rules.maxPerUser()),
+        Math.min(policy.maxActive(), rules.maxPerTopic())))
+      throw new ServiceException(HttpStatus.TOO_MANY_REQUESTS);
+    String run = id("r");
+    runs.admit(run, id, MDC.get("requestId"), key, input, policy.policyVersion(), rules.version());
+    if (policy.observesInput(input))
+      audit(
+          id,
+          run,
+          policy.observeVersion(),
+          rules.version(),
+          Run.Audit.INPUT_OBSERVED,
+          Run.Rule.TOPIC);
+    if (rules.observesInput(input))
+      audit(
+          id,
+          run,
+          policy.policyVersion(),
+          rules.observeVersion(),
+          Run.Audit.INPUT_OBSERVED,
+          Run.Rule.GLOBAL);
     return new Admission(
-        new Run.View(run, id, Run.Status.QUEUED, Run.Delivery.PENDING), true, false);
+        new Run.View(run, id, Run.Status.QUEUED, Run.Delivery.PENDING, null), true, false);
   }
 
-  void audit(String id, String run, Policy policy, Run.Audit action) {
-    runs.audit(MDC.get("requestId"), id, run, policy.policyVersion(), action);
+  void audit(String id, String run, long version, long guard, Run.Audit action, Run.Rule rule) {
+    runs.audit(MDC.get("requestId"), id, run, version, guard, action, rule);
+  }
+
+  @Transactional(rollbackFor = Exception.class)
+  public void reevaluated(Run run, Policy policy, Guardrails.Rules rules, Run.Rule rule) {
+    var action =
+        rule == Run.Rule.ACCOUNT
+            ? Run.Audit.OUTPUT_RECHECK_REDACTED
+            : Run.Audit.OUTPUT_RECHECK_BLOCKED;
+    audit(run.sessionId(), run.runId(), policy.policyVersion(), rules.version(), action, rule);
   }
 
   Run find(String run, boolean lock) {

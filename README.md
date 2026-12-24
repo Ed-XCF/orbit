@@ -14,9 +14,9 @@ An enterprise-grade AI agent platform for session management, task orchestration
 | 模块 | 职责 |
 |---|---|
 | `topic` | 主题、成员、资源版本、用户记忆 |
-| `session` | 会话、Run、幂等受理、执行状态、事件交付 |
-| `sandbox` | AGS 绑定与生命周期、引擎通信、文件快照与恢复 |
-| `guardrail` | 策略、输入输出检查、执行约束与审计 |
+| `session` | 会话、Run、幂等受理、绑定记录、事件交付与同事务审计 |
+| `sandbox` | AGS 实例操作、引擎通信、文件快照与恢复 |
+| `guardrail` | 全局规则、输入输出检查与执行约束 |
 
 各模块以 `package-info.java` 声明，当前由 session 编排 topic、sandbox、guardrail。新增调用时按需声明，禁止循环依赖。
 共享技术件平铺根包。本地联调使用 local 配置。
@@ -73,15 +73,17 @@ ORBIT_INTEGRATION=true backend/mvnw -f backend/pom.xml verify
 python3 local/check.py
 ```
 
-第一条使用 simulation 配置做确定性测试。第二条创建随机 schema、对象目录和短期测试凭证，启动 Orbit 与独立 HTTP 服务，使用回环端口 18981 和 18982。结束后清理测试环境。只使用虚构数据。
+第一条使用 simulation 配置做确定性测试。第二条创建随机 schema、对象目录和短期测试凭证，启动 Orbit 与独立 HTTP 服务，使用回环端口 18981、18982 和 18983。两个 Orbit 进程共用 PostgreSQL，测试会主动终止测试进程来验证接管。结束后清理测试环境。只使用虚构数据。
 
 需要保留环境时，在空库按顺序执行以下命令。先确保 psql 与 JDBC 指向同一数据库。
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/local.sql
+psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/local.sql
 export SPRING_PROFILES_ACTIVE=local SERVER_ADDRESS=127.0.0.1
 export ORBIT_OBJECT_ROOT="$(mktemp -d)" ORBIT_MOCK_ROOT="$(mktemp -d)"
 export ORBIT_SERVICE_TOKEN="$(openssl rand -hex 32)"
+export ORBIT_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export ORBIT_PLATFORM_TOKEN="$(openssl rand -hex 32)"
 export ORBIT_AGENT_TOKEN="$(openssl rand -hex 32)"
 export ORBIT_IDENTITY_TOKEN="$(openssl rand -hex 32)"
 export ORBIT_URL=http://127.0.0.1:8080
@@ -91,7 +93,7 @@ java -jar backend/target/orbit-0.0.1-SNAPSHOT.jar
 kill "$mock_pid"
 ```
 
-重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境只需执行 002 和 local。请勿在已有模拟数据的库混用两套种子脚本。
+重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境顺序执行 002、003 和 local。Spring Modulith 自动管理本地事件日志表。请勿在已有模拟数据的库混用两套种子脚本。
 
 企业后端携带 `Authorization: Bearer <ORBIT_SERVICE_TOKEN>` 与 `X-User-Id: alice`。联调成员为 finance 下的 alice、bob 和 contracts 下的 alice。
 
@@ -99,11 +101,44 @@ kill "$mock_pid"
 2. `POST /sessions/{session_id}/runs` 发送 `{"input":"核对发票"}`，带新 Idempotency-Key，取得 run_id。重试沿用原键。
 3. `GET /runs/{run_id}` 查询，`POST /runs/{run_id}/cancel` 请求停止。
 4. `GET /runs/{run_id}/events/stream` 订阅。携 Last-Event-ID 续订。每次连接约 20 秒，在线和归档共用游标。断流后未收到终态应重连。
-5. 成功后从 `GET /runs/{run_id}/artifacts/report` 下载脱敏文本。
+5. `GET /runs/{run_id}/events?after=0&limit=64` 返回可用事件区间、是否已经归档、当前页与是否还有下一页。传最后一条外部事件编号翻页。
+6. 成功后从 `GET /runs/{run_id}/artifacts` 取得文件名、版本与交付状态，用 `GET /runs/{run_id}/artifacts/{artifact_id}` 下载。示例报告的编号为 `report`，无法安全解析的文件禁止下载。
+
+### 管理与运行
+
+本地联调使用五个独立凭证，企业后端、管理端、身份回调、沙箱管理、引擎端口分别对应 SERVICE、ADMIN、IDENTITY、PLATFORM、AGENT。每个凭证至少 32 个字符，管理凭证留空时管理入口不可用。管理请求携带 `Authorization: Bearer <ORBIT_ADMIN_TOKEN>`，完整示例见 [管理接口联调](local/check.py)。
+
+| 请求 | 用途 |
+|---|---|
+| `POST /admin/topics/{topic}/releases` | 创建不可覆盖的主题资源与策略版本，配置镜像、技能、获准的 MCP 和资源上限 |
+| `POST /admin/topics/{topic}/active`、`/members` | 选择生效版本或回滚、管理主题开关与成员资格。选择 observe 为 true 的版本只切换观察规则，保留原强制版本 |
+| `POST /admin/policies`、`POST /admin/policies/{version}/test` | 登记全局规则并用样本预览判断 |
+| `POST /admin/policies/active` | 选择生效版本，按需指定观察版本。全局和主题的禁用项合并，授权取交集、上限取较小值 |
+| `POST /internal/verify` | 仅供已认证身份服务核对绑定。已发起派发但尚未确认运行时返回 409，其他拒绝不得按暂未就绪处理 |
+
+`GET /runs/{run_id}` 分开报告执行状态、交付状态与故障摘要 `issue`。收到引擎终态后先进入 SAVING，事件缺口记录为 EVENT_GAP，保存或提交失败时保留占用并重试。EXECUTION_UNKNOWN 表示继续核实原任务，禁止重新发起业务操作。检查通过、事件连续且快照已提交后再交付最终事件。
 
 ### 本地实现边界
 
-- 两段 HTTP 与 SSE 使用真实网络。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟文件访问和网络请求验证拒绝与审计。沙箱不执行 Shell，不提供操作系统级隔离。工作负载证明、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
-- 对象存储用本地不可变 JSON 模拟，整包保存历史和工作文件。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。归档包含事件和关联审计，未受理请求的审计保留在 PostgreSQL。
-- 管理员在事务中插入完整的 orbit_release 版本，再更新 orbit_topic.policy_version。回滚时指向旧版本。主题规则支持字面匹配与观察模式，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述，在下次创建沙箱时加载。
+- 两段 HTTP 与 SSE 使用真实网络。内部 SSE 约定用 Last-Event-ID 和 through 指定左开右闭的连续区间，引擎发送到 through 后关闭本次响应。Orbit 持续查询并续订，先确认首条启动事件，每批缺口从上次安全位置补读。该约定须与真实 dsh-agent 联调。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟文件访问和网络请求验证拒绝与审计。沙箱不执行 Shell，不提供操作系统级隔离。工作负载证明、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
+- COS 使用私有目录模拟，文件按内容摘要保存，按清单增量读取历史与工作区。缺失的路径表示删除。最终清单校验后保留保存回执，重建只读 PostgreSQL 已提交的快照。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。归档包含事件和关联审计。输入拦截只保存请求级摘要，独立归档后保留检索索引。
+- 管理员发布版本后显式切换生效指针。主题规则支持字面匹配与观察模式，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述。完成事件只传 Run 编号，异步提取后按主题和用户独立发布。热复用沿用已加载版本，下次创建沙箱时按最新策略重新过滤。
 - 失联保留绑定并停止换票。对无法恢复的 UNKNOWN 实例，管理员必须先独立确认旧沙箱已终止并核实业务结果，再调用数据库过程 `resolve_lost_run(run_id, sandbox_id, 首个缺失序号或 NULL, 终止证据, 业务结果)`。该过程保留原记录和上次快照，发布失败事件。
+
+### 验收入口
+
+`python3 local/check.py` 默认运行全部场景。定位失败时追加 `--only` 和下表中的单组参数。每次运行使用独立测试数据，模拟服务只绑定回环地址。
+
+| 参数或测试类 | 主要断言 |
+|---|---|
+| `OrbitFlowTests` | 伪造身份、跨用户访问、幂等冲突、并发受理、策略不可用、上传成功后数据库提交失败、撤权与重试 |
+| `EventStreamTests` | 终态恰好在两次读取间提交，首次交付与补发一致 |
+| `SnapshotStoreTests` | 非法路径拒绝、不可变对象复用和清单校验 |
+| `handoff`、`restart`、`partial` | 在受理后、引擎回执丢失后、分片之间终止节点。接管不重复执行，首张票需等运行状态确认 |
+| `races`、`cancel` | 双节点初始化和受理竞争、同用户并行、迟到取消、派发途中取消、活跃订阅撤权 |
+| `tail`、`unknown` | 终态先于最后两条事件、未知业务结果保持占用 |
+| `platform`、`memory` | 两类端口凭证隔离、增量传输、删除与重建、同用户不同会话的记忆版本、跨用户和跨主题隔离 |
+| `admin`、`policy`、`audit` | 策略预览、观察、发布与回滚、输入拒绝和执行拦截的审计归档 |
+| `scenario` | 脱敏与历史、文件下载、换票声明错配、失联与回收、归档复查、人工结案 |
+
+本地管理接口只模拟 AGS 管理操作，路径和凭证不能用于腾讯云。国际站 AGS 的 E2B 兼容 SDK、真实镜像和进程、企业网络与工作负载证明等仍按[外部依赖验证](docs/architecture.md#外部依赖验证)逐项实测。

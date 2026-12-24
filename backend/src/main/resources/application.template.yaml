@@ -48,6 +48,11 @@ spring:
   config:
     activate:
       on-profile: local | simulation
+  modulith:
+    events:
+      jdbc:
+        schema-initialization:
+          enabled: true
 orbit:
   service-token: ${ORBIT_SERVICE_TOKEN}
   object-root: ${ORBIT_OBJECT_ROOT}
@@ -59,8 +64,14 @@ spring:
   config:
     activate:
       on-profile: local
+  modulith:
+    events:
+      republish-outstanding-events-on-restart: true
 orbit:
+  platform-url: ${ORBIT_PLATFORM_URL:http://127.0.0.1:18982}
+  platform-token: ${ORBIT_PLATFORM_TOKEN}
   agent-url: ${ORBIT_AGENT_URL:http://127.0.0.1:18982}
+  admin-token: ${ORBIT_ADMIN_TOKEN:}
   agent-token: ${ORBIT_AGENT_TOKEN}
   identity-token: ${ORBIT_IDENTITY_TOKEN}
   idle-seconds: 1800

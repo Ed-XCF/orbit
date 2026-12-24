@@ -1,4 +1,4 @@
-/** 护栏策略、输入输出检查与命中审计。 */
+/** 全局规则、输入输出检查与执行约束。 */
 @ApplicationModule(allowedDependencies = {})
 package io.github.orbit.guardrail;
 

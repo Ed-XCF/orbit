@@ -1,5 +1,6 @@
 """Loopback AGS, dsh-agent, Token Helper, identity and MCP doubles for Orbit."""
 
+import hashlib
 import hmac
 import json
 import os
@@ -10,16 +11,35 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(os.environ["ORBIT_MOCK_ROOT"])
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 AUTH = os.environ["ORBIT_AGENT_TOKEN"]
+PLATFORM = os.environ["ORBIT_PLATFORM_TOKEN"]
 IDENTITY = os.environ["ORBIT_IDENTITY_TOKEN"]
 ORBIT = os.environ["ORBIT_URL"]
-if len(AUTH) < 32 or len(IDENTITY) < 32 or AUTH == IDENTITY:
+if (
+    len({AUTH, IDENTITY, PLATFORM}) != 3
+    or min(map(len, (AUTH, IDENTITY, PLATFORM))) < 32
+):
     raise ValueError("Provide independent mock credentials")
 lock = threading.RLock()
+
+
+def safe_path(key):
+    parts = key.split("/")
+    return (
+        2 <= len(parts) <= 32
+        and parts[0] in ("history", "worktree")
+        and all(
+            p == p.strip()
+            and p not in (".", "..")
+            and re.fullmatch(r"[\w .-]{1,128}", p)
+            for p in parts
+        )
+    )
 
 
 def write(path, obj):
@@ -53,11 +73,13 @@ def exchange(box, session, run):
         try:
             with urlopen(req, timeout=2) as response:
                 if json.load(response)["allowed"]:
+                    (ROOT / ("issued-" + run)).touch()
                     return (secrets.token_hex(20), time.monotonic() + 5, claim)
                 break
         except HTTPError as error:
             if error.code != 409:
                 break
+            (ROOT / ("deferred-" + run)).touch()
             time.sleep(0.1)
     raise PermissionError()
 
@@ -103,6 +125,10 @@ def enforce(session, box, run, instruction):
     raise PermissionError()
 
 
+def total_bytes(files):
+    return sum(len(text.encode()) for text in files.values())
+
+
 def execute(folder, run_id):
     path = folder / (run_id + ".json")
     session = read(folder / "session.json")
@@ -122,13 +148,25 @@ def execute(folder, run_id):
             summary = (
                 f"{session['skills']}，历史 {len(history)}。{session['memory']} 账号 "
             )
-            job["fragments"] = [summary + account[:8], account[8:]]
+            job["fragments"] = [summary + account[:8]]
+            if (ROOT / "split").exists():
+                write(path, job)
+        while (ROOT / "split").exists():
+            time.sleep(0.02)
+        with lock:
+            if read(path)["result"] != "RUNNING":
+                return
+            job["fragments"].append(account[8:])
             history.append({"input": job["input"], "output": summary + account})
             files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
             if job["input"] == "删除报告":
                 files.pop("worktree/report.txt", None)
             else:
                 files["worktree/report.txt"] = summary + account
+                files["worktree/财务/发票明细.txt"] = "发票 001 账号 " + account
+                files["worktree/源文件.bin"] = "mock-opaque-data"
+            if total_bytes(files) > session["max_bytes"]:
+                raise PermissionError()
             write(folder / "files.json", files)
             job["result"] = "COMPLETED"
             write(path, job)
@@ -157,13 +195,22 @@ class Cloud(BaseHTTPRequestHandler):
     def handle_api(self):
         if self.path == "/health":
             return self.reply(200, {})
+        url = urlsplit(self.path)
+        control = url.path.rsplit("/", 1)[-1] in (
+            "manifest",
+            "read",
+            "terminate",
+            "instance",
+            "provision",
+        )
         if not hmac.compare_digest(
-            self.headers.get("Authorization", ""), "Bearer " + AUTH
+            self.headers.get("Authorization", ""),
+            "Bearer " + (PLATFORM if control else AUTH),
         ):
             return self.reply(401, {})
         if (ROOT / "offline").exists():
             return self.reply(503, {})
-        match = re.fullmatch(r"/boxes/(box_[0-9a-f]{32})/(.+)", self.path)
+        match = re.fullmatch(r"/boxes/(box_[0-9a-f]{32})/(.+)", url.path)
         if not match:
             return self.reply(404, {})
         box, tail = match.groups()
@@ -182,50 +229,87 @@ class Cloud(BaseHTTPRequestHandler):
             return self.reply(200, {"terminated": True})
         if (folder / "terminated").exists():
             return self.reply(410, {})
-        if tail == "sessions" and self.command == "POST":
-            if (data["image"], data["audience"]) not in (
-                ("finance-v1", "invoice-mcp"),
-                ("contracts-v1", "contract-mcp"),
-            ) or not data["skills"]:
+        if tail == "instance" and self.command == "GET":
+            if not session_file.exists():
+                return self.reply(404, {"code": "instance_absent"})
+            return self.reply(200, read(folder / "instance.json"))
+        if tail == "provision" and self.command == "POST":
+            spec = data["instance"]
+            if (
+                spec["sandbox_id"] != box
+                or (spec["image"], spec["audience"])
+                not in (("finance-v1", "invoice-mcp"), ("contracts-v1", "contract-mcp"))
+                or not data["skills"]
+            ):
                 return self.reply(403, {})
             if not session_file.exists():
-                folder.mkdir(exist_ok=True)
-                files = data.pop("files")
-                if any(
-                    not re.fullmatch(r"(history|worktree)/[a-zA-Z0-9_-]+\.[a-z]+", key)
-                    for key in files
+                files = data["files"]
+                if (
+                    "history/messages.json" not in files
+                    or any(not safe_path(key) for key in files)
+                    or total_bytes(files) > spec["max_bytes"]
                 ):
                     return self.reply(422, {})
+                folder.mkdir(exist_ok=True)
+                write(folder / "instance.json", spec)
                 write(folder / "files.json", files)
-                write(session_file, data)
-            session = read(session_file)
-            if any(
-                data[k] != session[k]
-                for k in (
-                    "session_id",
-                    "user_id",
-                    "version",
-                    "topic_id",
-                    "audience",
-                    "image",
-                    "skills",
+                write(folder / "restored", list(files))
+                write(
+                    session_file,
+                    dict(spec, skills=data["skills"], memory=data["memory"]),
                 )
-            ):
-                return self.reply(409, {})
-            return self.reply(
-                200,
-                {"session_id": session["session_id"], "sandbox_id": box, "ready": True},
-            )
+                with (ROOT / "created").open("a") as counter:
+                    counter.write(box + "\n")
+            return self.reply(200, read(folder / "instance.json"))
         if not session_file.exists():
             return self.reply(409, {})
         session = read(session_file)
+        if tail in ("manifest", "read"):
+            files = read(folder / "files.json")
+            hashes = {
+                k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()
+            }
+            if tail == "manifest" and self.command == "GET":
+                return self.reply(200, hashes)
+            if (
+                tail != "read"
+                or self.command != "POST"
+                or any(
+                    k not in hashes or hashes[k] != value for k, value in data.items()
+                )
+            ):
+                return self.reply(409, {})
+            with (folder / "transfers").open("a") as log:
+                log.write(json.dumps(sorted(data)) + "\n")
+            return self.reply(200, {k: files[k] for k in data})
+        initialized = folder / "ready.json"
+        if tail == "sessions" and self.command == "POST":
+            if (
+                data.get("session_id") != session["session_id"]
+                or data.get("agent_session_id") != session["session_id"]
+                or data.get("mode") not in ("NEW", "RESUME")
+            ):
+                return self.reply(409, {})
+            if not initialized.exists():
+                if not isinstance(
+                    json.loads(read(folder / "files.json")["history/messages.json"]),
+                    list,
+                ):
+                    return self.reply(422, {})
+                write(
+                    initialized,
+                    {
+                        "session_id": session["session_id"],
+                        "agent_session_id": data["agent_session_id"],
+                        "sandbox_id": box,
+                        "ready": True,
+                    },
+                )
+            return self.reply(200, read(initialized))
+        if not initialized.exists():
+            return self.reply(409, {})
         if tail == "ping":
-            return self.reply(
-                200,
-                {"session_id": session["session_id"], "sandbox_id": box, "ready": True},
-            )
-        if tail == "files":
-            return self.reply(200, read(folder / "files.json"))
+            return self.reply(200, read(initialized))
         submit = (
             tail == "sessions/" + session["session_id"] + "/runs"
             and self.command == "POST"
@@ -237,9 +321,12 @@ class Cloud(BaseHTTPRequestHandler):
         if not re.fullmatch("r_[0-9a-f]{32}", run):
             return self.reply(400, {})
         path = folder / (run + ".json")
-        if (folder.name, run) in lost:
+        if (folder.name, run) in lost or (ROOT / "unknown").exists():
             return self.reply(409, {"code": "execution_unknown"})
         job = read(path) if path.exists() else None
+        if job and self.command == "GET" and (ROOT / "hold-query").exists():
+            (ROOT / "query-held").touch()
+            return self.reply(503, {})
         if submit:
             if job and job["started"] and job["input"] != data["input"]:
                 return self.reply(409, {})
@@ -253,6 +340,8 @@ class Cloud(BaseHTTPRequestHandler):
                     "fragments": [],
                 }
                 write(path, job)
+                with (ROOT / "starts").open("a", encoding="utf-8") as counter:
+                    counter.write(run + "\n")
                 threading.Thread(
                     target=execute, args=(folder, run), daemon=True
                 ).start()
@@ -268,15 +357,23 @@ class Cloud(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         events = [("execution.started", {})] if job["started"] else []
+        if job.get("input") == "延迟最后两条事件" and job["result"] == "COMPLETED":
+            events.extend(("message.delta", {"text": ""}) for _ in range(8))
         events.extend(("message.delta", {"text": text}) for text in job["fragments"])
         if job["result"] != "RUNNING":
             events.append(("execution.ended", {"result": job["result"]}))
         if parts[2:] == ["events", "stream"]:
             cursor = int(self.headers.get("Last-Event-ID", 0))
+            if (ROOT / "split").exists() and cursor == 1 and len(job["fragments"]) == 1:
+                (ROOT / ("split-read-" + run)).touch()
+            through = int(parse_qs(url.query).get("through", [len(events)])[0])
+            if through == 12 and (ROOT / "delay-tail").exists():
+                (ROOT / "tail-requested").touch()
+                through = 10
             frames = "".join(
                 f"id: {i}\nevent: {kind}\ndata: {json.dumps(dict(run_id=run, **value))}\n\n"
                 for i, (kind, value) in enumerate(events, 1)
-                if i > cursor and not (i == 3 and (ROOT / "gap").exists())
+                if cursor < i <= through and not (i == 3 and (ROOT / "gap").exists())
             )
             return self.reply(200, frames, "text/event-stream")
         return self.reply(
@@ -286,12 +383,31 @@ class Cloud(BaseHTTPRequestHandler):
                 "result": job["result"],
                 "started": job["started"],
                 "last_event_id": len(events),
+                "denied": (ROOT / "audit" / run).exists(),
             },
         )
 
     def do_GET(self):
+        preparing = False
+        if self.path.endswith("/provision") and (ROOT / "delay-first-create").exists():
+            with lock:
+                if not (ROOT / "create-waiting").exists():
+                    (ROOT / "create-waiting").touch()
+                    preparing = True
+            while preparing and (ROOT / "delay-first-create").exists():
+                time.sleep(0.02)
+        # Hold the transport before engine acceptance, without locking out cancel.
+        delayed = self.path.endswith("/runs") and (ROOT / "delay-submit").exists()
+        if delayed:
+            (ROOT / "submit-waiting").touch()
+            while (ROOT / "delay-submit").exists():
+                time.sleep(0.02)
         with lock:
             self.handle_api()
+        if preparing:
+            (ROOT / "create-returned").touch()
+        if delayed:
+            (ROOT / "submit-returned").touch()
 
     do_POST = do_GET
 

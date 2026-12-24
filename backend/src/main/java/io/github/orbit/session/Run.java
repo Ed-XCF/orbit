@@ -4,7 +4,6 @@ import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.sandbox.Engine;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.UUID;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
 import org.springframework.http.HttpStatus;
@@ -14,6 +13,7 @@ record Run(
     @Id String runId,
     String requestId,
     long policyVersion,
+    long guardVersion,
     Delivery delivery,
     String sessionId,
     Status status,
@@ -23,7 +23,19 @@ record Run(
     Engine.Result engineResult,
     long internalCursor,
     String snapshotId,
-    String archiveId) {
+    String archiveId,
+    Long expectedLast,
+    Issue issue,
+    Long missingFrom) {
+  enum Issue {
+    EVENT_GAP,
+    EXECUTION_UNKNOWN,
+    SANDBOX_UNAVAILABLE,
+    STORAGE_FAILURE,
+    GUARD_UNAVAILABLE,
+    COMMIT_FAILED
+  }
+
   enum Status {
     QUEUED,
     PREPARING,
@@ -47,7 +59,36 @@ record Run(
     NONE
   }
 
+  enum Rule {
+    CREDENTIAL,
+    TOPIC,
+    GLOBAL,
+    INTERRUPTED,
+    ACCESS,
+    ACCOUNT,
+    BINDING,
+    ISOLATION,
+    FILE_TYPE,
+    LEGACY
+  }
+
+  enum Actor {
+    SANDBOX,
+    ORBIT
+  }
+
+  enum Stage {
+    INPUT,
+    EXECUTION,
+    OUTPUT,
+    TICKET
+  }
+
   enum Audit {
+    OUTPUT_RECHECK_BLOCKED,
+    OUTPUT_RECHECK_REDACTED,
+    TICKET_ALLOWED,
+    EXECUTION_DENIED,
     INPUT_OBSERVED,
     OUTPUT_OBSERVED,
     INPUT_BLOCKED,
@@ -67,14 +108,10 @@ record Run(
     }
   }
 
-  record View(String runId, String sessionId, Status status, Delivery delivery) {}
-
-  static String newId() {
-    return "r_" + UUID.randomUUID().toString().replace("-", "");
-  }
+  record View(String runId, String sessionId, Status status, Delivery delivery, Issue issue) {}
 
   boolean canDispatch() {
-    return status == Status.PREPARING && dispatched;
+    return status == Status.PREPARING && dispatched && issue != Issue.EXECUTION_UNKNOWN;
   }
 
   boolean matches(SessionService.Session session) {
@@ -84,7 +121,7 @@ record Run(
   }
 
   View view() {
-    return new View(runId, sessionId, status, delivery);
+    return new View(runId, sessionId, status, delivery, issue);
   }
 
   View replay(String input) {

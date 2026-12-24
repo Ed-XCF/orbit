@@ -1,113 +1,119 @@
-"""Exercise Orbit via public APIs against disposable local services."""
+"""Run against a disposable schema and isolated service processes."""
 
+import argparse
 import json
 import os
-import secrets
 import subprocess
 import tempfile
-import time
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
-TOKEN = secrets.token_hex(32)
-INTERNAL = secrets.token_hex(32)
-IDENTITY = secrets.token_hex(32)
-BASE = "http://127.0.0.1:18981"
-CLOUD = "http://127.0.0.1:18982"
+from lifecycle import audit, memory_policy, platform, policy_switch
+from races import (
+    cancellation_in_flight,
+    revoke_while_running,
+    simultaneous_nodes,
+    stale_preparation,
+)
+from recovery import (
+    cancelled_text,
+    delayed_tail,
+    failover,
+    first_ticket,
+    interrupted_delivery,
+    unknown_execution,
+)
+from support import (
+    ADMIN,
+    BASE,
+    CLOUD,
+    IDENTITY,
+    INTERNAL,
+    PLATFORM,
+    SCHEMA,
+    TOKEN,
+    call,
+    sql,
+    submit,
+    wait_for,
+    wait_sql,
+)
 
 
-def call(
-    path,
-    payload=None,
-    token=TOKEN,
-    user="alice",
-    key=None,
-    base=BASE,
-    expected=200,
-    **headers,
-):
-    headers.update(
+def administration():
+    policies = "/admin/policies"
+    topic = "/admin/topics/review"
+    rule = {
+        "version": 3,
+        "deny_input": "全局禁止",
+        "deny_output": "账号",
+        "audiences": ["invoice-mcp"],
+        "max_active": 8,
+        "max_per_user": 2,
+        "max_per_topic": 2,
+        "max_bytes": 65536,
+    }
+    call(policies, rule, token=ADMIN, expected=201)
+    call(policies, {**rule, "version": 4}, expected=401)
+    call(policies, {**rule, "deny_input": "伪造改写"}, token=ADMIN, expected=409)
+    verdict = call(
+        policies + "/3/test",
         {
-            "X-User-Id": user,
-            "Authorization": "Bearer " + token,
-            "Content-Type": "application/json",
-        }
+            "input": "全局禁止",
+            "output": "账号 123456789012",
+            "audience": "contract-mcp",
+        },
+        token=ADMIN,
     )
-    if key:
-        headers["Idempotency-Key"] = key
-    request = Request(
-        base + path,
-        json.dumps(payload).encode() if payload is not None else None,
-        headers,
-    )
-    try:
-        response = urlopen(request, timeout=25)
-    except HTTPError as error:
-        response = error
-    with response:
-        body = response.read().decode()
-        assert response.status == expected, (
-            path,
-            response.status,
-            expected,
-            body[:160],
+    assert verdict == {
+        "input_blocked": True,
+        "output_blocked": True,
+        "target_allowed": False,
+    }, verdict
+    call(policies + "/active", {"version": 2, "observe_version": 3}, token=ADMIN)
+    release = {
+        "version": 1,
+        "audience": "invoice-mcp",
+        "image": "finance-v1",
+        "skills": "测试主题",
+        "deny_input": "主题禁止",
+        "deny_output": "",
+        "max_active": 1,
+        "max_bytes": 32768,
+    }
+    call(topic + "/releases", release, token=ADMIN, expected=201)
+    call(topic + "/active", {"version": 1, "enabled": True}, token=ADMIN)
+    call(topic + "/members", {"user_id": "alice", "enabled": True}, token=ADMIN)
+    session = call("/sessions", {"topic_id": "review"}, expected=201)["session_id"]
+    path = "/sessions/" + session + "/runs"
+    call(path, {"input": "主题禁止"}, key="topic", expected=422)
+    run = submit(session, "全局禁止")
+    stream = "/runs/" + run + "/events/stream"
+    assert "**** 1234" in call(stream)
+    assert (
+        sql(
+            f"select count(*) from orbit_audit where run_id='{run}' and guard_version=3 and action like '%OBSERVED'"
         )
-        return json.loads(body) if body.startswith("{") else body
-
-
-def wait_for(url, process):
-    for _ in range(150):
-        if process.poll() is not None:
-            raise RuntimeError("process exited, see service logs")
-        try:
-            with urlopen(url, timeout=2) as response:
-                if response.status == 200:
-                    return
-        except OSError:
-            time.sleep(0.2)
-    raise TimeoutError(url)
-
-
-def submit(session, text):
-    return call(
-        "/sessions/" + session + "/runs",
-        {"input": text},
-        key=secrets.token_hex(12),
-        expected=202,
-    )["run_id"]
-
-
-SCHEMA = "orbit_check_" + secrets.token_hex(10)
-
-
-def sql(statement):
-    env = dict(
-        os.environ,
-        PGUSER=os.environ["ORBIT_DATABASE_USERNAME"],
-        PGPASSWORD=os.environ["ORBIT_DATABASE_PASSWORD"],
-        PGOPTIONS="-c search_path=" + SCHEMA,
+        == "2"
     )
-    return subprocess.check_output(
-        [
-            "psql",
-            "-XqAt",
-            "-v",
-            "ON_ERROR_STOP=1",
-            os.environ["ORBIT_DATABASE_URL"].removeprefix("jdbc:"),
-        ],
-        input=statement,
-        env=env,
-        text=True,
-    ).strip()
-
-
-def wait_sql(query, expected):
-    for _ in range(80):
-        if sql(query) == expected:
-            return
-        time.sleep(0.1)
-    raise AssertionError(query)
+    call(policies + "/active", {"version": 3}, token=ADMIN)
+    call(path, {"input": "全局禁止"}, key="deny", expected=422)
+    assert "内容已拦截" in call(stream)
+    call("/runs/" + run + "/artifacts/report", expected=403)
+    contracts = call("/sessions", {"topic_id": "contracts"}, expected=201)["session_id"]
+    call(
+        "/sessions/" + contracts + "/runs",
+        {"input": "被禁用的工具"},
+        key="mcp",
+        expected=403,
+    )
+    call(policies + "/active", {"version": 2}, token=ADMIN)
+    assert "**** 1234" in call(stream)
+    call(topic + "/members", {"user_id": "alice", "enabled": False}, token=ADMIN)
+    for resource in (stream, "/runs/" + run + "/artifacts/report"):
+        call(resource, expected=403)
+    print(
+        "PASS: admin credentials, immutable releases, policy preview, observation, publish, rollback, revocation"
+    )
 
 
 def scenario(root, restart):
@@ -125,6 +131,41 @@ def scenario(root, restart):
     report = "/runs/" + run + "/artifacts/report"
     assert "**** 1234" in call(report)
     call(report, user="bob", expected=404)
+    catalog = "/runs/" + run + "/artifacts"
+    history = "/runs/" + run + "/events"
+    for resource, body in (
+        (catalog, None),
+        (history, None),
+        ("/runs/" + run, None),
+        ("/runs/" + run + "/cancel", {}),
+        (stream, None),
+    ):
+        call(resource, body, user="bob", expected=404)
+    assets = call(catalog)["artifacts"]
+    assert {a["filename"] for a in assets} == {
+        "report.txt",
+        "发票明细.txt",
+        "源文件.bin",
+    }, assets
+    assert all(a["version"] == run and "worktree" not in str(a) for a in assets)
+    assert "history" not in str(assets)
+    for item in assets:
+        url = catalog + "/" + item["artifact_id"]
+        if item["filename"].endswith(".bin"):
+            assert item["delivery"] == "BLOCKED"
+            call(url, expected=403)
+        else:
+            assert item["delivery"] == "REDACTED"
+            text = call(url)
+            assert "**** 1234" in text and "62220200" not in text
+    call(
+        catalog + "/" + sql(f"select snapshot_id from orbit_run where run_id='{run}'"),
+        expected=404,
+    )
+    page = call(history + "?after=1&limit=1")
+    assert page["events"][0]["id"] == 2 and page["last_id"] == 3 and page["has_more"]
+    assert "**** 1234" in str(page) and "62220200" not in str(page)
+    call(history + "?after=4", expected=409)
     call(
         "/internal/verify",
         {
@@ -153,6 +194,12 @@ def scenario(root, restart):
     assert sql(f"select count(*) from orbit_event where run_id='{run}'") == "0"
     tail = call(stream, **{"Last-Event-ID": "2"})
     assert "message.delta" not in tail and "id: 3" in tail and "run.completed" in tail
+    archived = call(history + "?after=2")
+    assert (
+        archived["archived"]
+        and archived["first_id"] == 1
+        and archived["events"] == [{"id": 3, "kind": "run.completed", "text": None}]
+    ), archived
     second = submit(session, "继续核对")
     events = call("/runs/" + second + "/events/stream")
     assert "run.completed" in events and "偏好中文" in events and "历史 1" in events, (
@@ -167,6 +214,8 @@ def scenario(root, restart):
         and "run.completed" in filtered
     )
     call(report, expected=403)
+    assert "内容已拦截" in str(call(history))
+    assert all(x["delivery"] == "BLOCKED" for x in call(catalog)["artifacts"])
     sql("update orbit_topic set block_output=false where topic_id='finance'")
     call(path, {"input": "投资建议"}, key="topic", expected=422)
     pause = Path(root, "cloud", "pause")
@@ -239,12 +288,14 @@ def scenario(root, restart):
     box = sql(f"select sandbox_id from orbit_run where run_id='{removed}'")
     original = json.loads((cloud / box / "session.json").read_text())
     stale = {
-        **original,
+        "instance": json.loads((cloud / box / "instance.json").read_text()),
+        "skills": original["skills"],
+        "memory": original["memory"],
         "files": {"history/messages.json": "[]", "worktree/report.txt": "old"},
     }
-    call(f"/boxes/{box}/sessions", stale, token=INTERNAL, base=CLOUD)
+    call(f"/boxes/{box}/provision", stale, token=PLATFORM, base=CLOUD)
     assert "worktree/report.txt" not in call(
-        f"/boxes/{box}/files", token=INTERNAL, base=CLOUD
+        f"/boxes/{box}/manifest", token=PLATFORM, base=CLOUD
     )
     # A second Orbit process must pick up a live run using its existing cursor.
     pause.touch()
@@ -288,7 +339,7 @@ def scenario(root, restart):
         "UNKNOWN",
     )
     dead = sql(f"select sandbox_id from orbit_run where run_id='{lost}'")
-    assert call(f"/boxes/{dead}/terminate", {}, token=INTERNAL, base=CLOUD)[
+    assert call(f"/boxes/{dead}/terminate", {}, token=PLATFORM, base=CLOUD)[
         "terminated"
     ]
     sql(
@@ -307,14 +358,36 @@ def scenario(root, restart):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--only",
+        choices=[
+            "handoff",
+            "memory",
+            "audit",
+            "partial",
+            "policy",
+            "unknown",
+            "tail",
+            "restart",
+            "platform",
+            "cancel",
+            "admin",
+            "scenario",
+            "races",
+        ],
+    )
+    only = parser.parse_args().only
     with tempfile.TemporaryDirectory() as root:
         env = dict(
             os.environ,
             ORBIT_OBJECT_ROOT=root + "/objects",
             ORBIT_MOCK_ROOT=root + "/cloud",
             ORBIT_SERVICE_TOKEN=TOKEN,
+            ORBIT_ADMIN_TOKEN=ADMIN,
             ORBIT_IDENTITY_TOKEN=IDENTITY,
             ORBIT_AGENT_TOKEN=INTERNAL,
+            ORBIT_PLATFORM_TOKEN=PLATFORM,
             ORBIT_AGENT_URL=CLOUD,
             ORBIT_URL=BASE,
             SERVER_ADDRESS="127.0.0.1",
@@ -328,7 +401,12 @@ if __name__ == "__main__":
         sql("create schema " + SCHEMA)
         processes = []
         try:
-            for file in ("001_orbit.sql", "002_lifecycle.sql", "local.sql"):
+            for file in (
+                "001_orbit.sql",
+                "002_lifecycle.sql",
+                "003_guardrails.sql",
+                "local.sql",
+            ):
                 sql(Path("sql", file).read_text())
             if Path("local/cloud.py").exists():
                 processes.append(
@@ -337,7 +415,15 @@ if __name__ == "__main__":
                 wait_for(CLOUD + "/health", processes[-1])
             processes.append(
                 subprocess.Popen(
-                    ["java", "-jar", "backend/target/orbit-0.0.1-SNAPSHOT.jar"], env=env
+                    [
+                        "java",
+                        "-XX:TieredStopAtLevel=1",
+                        "-jar",
+                        "backend/target/orbit-0.0.1-SNAPSHOT.jar",
+                    ],
+                    env=dict(env, ORBIT_WORKER_ENABLED="false")
+                    if only in (None, "handoff")
+                    else env,
                 )
             )
             wait_for(BASE + "/actuator/health", processes[-1])
@@ -349,9 +435,50 @@ if __name__ == "__main__":
                 processes.append(subprocess.Popen(previous.args, env=env))
                 wait_for(BASE + "/actuator/health", processes[-1])
 
-            scenario(root, restart)
+            cloud = Path(root, "cloud")
+            if only in (None, "handoff"):
+                failover(cloud, restart)
+                first_ticket(cloud)
+            if only in (None, "memory"):
+                memory_policy(cloud)
+            if only in (None, "audit"):
+                audit(cloud)
+            if only in (None, "partial"):
+                cancelled_text(cloud)
+            if only in (None, "policy"):
+                policy_switch(cloud)
+            if only in (None, "unknown"):
+                unknown_execution(cloud)
+            if only in (None, "tail"):
+                delayed_tail(cloud)
+            if only in (None, "restart"):
+                interrupted_delivery(cloud, restart)
+            if only in (None, "platform"):
+                platform(cloud)
+            if only in (None, "cancel"):
+                cancellation_in_flight(cloud)
+            if only in (None, "admin"):
+                administration()
+            if only in (None, "scenario"):
+                scenario(root, restart)
+            if only in (None, "races"):
+                peer = "http://127.0.0.1:18983"
+                processes.append(
+                    subprocess.Popen(
+                        processes[-1].args, env=dict(env, SERVER_PORT="18983")
+                    )
+                )
+                wait_for(peer + "/actuator/health", processes[-1])
+                stale_preparation(cloud, peer)
+                simultaneous_nodes(cloud, peer)
+                revoke_while_running(cloud, peer)
         finally:
-            for process in processes:
-                process.terminate()
-                process.wait(timeout=10)
+            for process in reversed(processes):
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
             sql("drop schema " + SCHEMA + " cascade")

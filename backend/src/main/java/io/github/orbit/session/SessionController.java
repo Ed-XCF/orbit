@@ -1,18 +1,22 @@
 package io.github.orbit.session;
 
 import io.github.orbit.Constants.Headers;
+import io.github.orbit.ServiceCredentials;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import java.util.Collections;
 import lombok.RequiredArgsConstructor;
-import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,40 +28,25 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @RestController
 @Profile({"local", "simulation"})
 @RequiredArgsConstructor
 class SessionController {
   private final SessionService service;
-  private final Access access;
-
-  @Configuration
-  @ConfigurationProperties("orbit")
-  @Profile({"local", "simulation"})
-  static class Access {
-    private byte[] expected;
-
-    public void setServiceToken(String token) {
-      if (token.isBlank() || token.length() < 32)
-        throw new IllegalArgumentException("Invalid service credential");
-      expected = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
-    }
-  }
+  private final ServiceCredentials access;
 
   @ModelAttribute
   void authenticate(HttpServletRequest request) {
-    String token = request.getHeader(HttpHeaders.AUTHORIZATION);
-    String user = request.getHeader(Headers.X_USER_ID);
-    if (access.expected == null
-        || token == null
-        || !MessageDigest.isEqual(access.expected, token.getBytes(StandardCharsets.UTF_8))
-        || user == null
-        || user.isBlank()
-        || user.length() > 128) throw new ServiceException(HttpStatus.UNAUTHORIZED);
+    access.authenticate(request, ServiceCredentials.Caller.BACKEND);
+    var users = Collections.list(request.getHeaders(Headers.X_USER_ID));
+    if (users.size() != 1) throw new ServiceException(HttpStatus.UNAUTHORIZED);
+    String user = users.getFirst();
+    if (user.isBlank() || user.contains(",") || user.length() > 128)
+      throw new ServiceException(HttpStatus.UNAUTHORIZED);
     request.setAttribute("actor", user);
   }
 
@@ -96,25 +85,57 @@ class SessionController {
   private final EventStream events;
 
   @GetMapping(value = "/runs/{run}/events/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-  ResponseEntity<StreamingResponseBody> stream(
+  void stream(
       @RequestAttribute("actor") String user,
       @PathVariable String run,
-      @RequestHeader(value = Headers.LAST_EVENT_ID, defaultValue = "0") String cursor) {
+      @RequestHeader(value = Headers.LAST_EVENT_ID, defaultValue = "0") String cursor,
+      HttpServletResponse response)
+      throws IOException {
     long start = events.validate(user, run, cursor);
-    return ResponseEntity.ok()
-        .contentType(MediaType.TEXT_EVENT_STREAM)
-        .cacheControl(CacheControl.noStore())
-        .body(output -> events.send(user, run, start, output));
+    // The servlet runs on a virtual thread. Flush its stream directly so the
+    // first event reaches a client even if the engine is waiting for input.
+    response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
+    response.setHeader(HttpHeaders.LINK, "</runs/" + run + "/events>; rel=\"history\"");
+    response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
+    events.send(user, run, start, response.getOutputStream());
   }
 
   private final ArtifactService artifacts;
 
-  @GetMapping("/runs/{run}/artifacts/report")
-  ResponseEntity<String> report(@RequestAttribute("actor") String user, @PathVariable String run) {
+  @GetMapping("/runs/{run}/events")
+  ResponseEntity<EventStream.Page> history(
+      @RequestAttribute("actor") String user,
+      @PathVariable String run,
+      @RequestParam(defaultValue = "0") String after,
+      @RequestParam(defaultValue = "64") @Min(1) @Max(64) int limit) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(events.page(user, run, after, limit));
+  }
+
+  @GetMapping("/runs/{run}/artifacts")
+  ResponseEntity<ArtifactService.Catalog> catalog(
+      @RequestAttribute("actor") String user, @PathVariable String run) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(artifacts.catalog(user, run));
+  }
+
+  @GetMapping("/runs/{run}/artifacts/{artifact}")
+  ResponseEntity<String> report(
+      @RequestAttribute("actor") String user,
+      @PathVariable String run,
+      @PathVariable String artifact) {
+    var file = artifacts.download(user, run, artifact);
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .contentType(new MediaType("text", "plain", StandardCharsets.UTF_8))
-        .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=report.txt")
-        .body(artifacts.report(user, run));
+        .header(
+            HttpHeaders.CONTENT_DISPOSITION,
+            ContentDisposition.attachment()
+                .filename(file.filename(), StandardCharsets.UTF_8)
+                .build()
+                .toString())
+        .body(file.text());
   }
 }

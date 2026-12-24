@@ -26,6 +26,8 @@ replay_pid*
 # Local and build output
 .DS_Store
 backend/target/
+__pycache__/
+.ruff_cache/
 .env
 .env.*
 !.env.example

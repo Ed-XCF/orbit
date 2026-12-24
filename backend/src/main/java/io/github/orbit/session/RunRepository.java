@@ -1,6 +1,7 @@
 package io.github.orbit.session;
 
 import io.github.orbit.sandbox.Engine;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jdbc.repository.query.Modifying;
@@ -21,16 +22,19 @@ interface RunRepository extends Repository<Run, String> {
           + " saved_at>now()-interval '10 seconds')")
   boolean due(String id);
 
+  @Query("select object_id from orbit_checkpoint where run_id=:id")
+  Optional<String> checkpointOf(String id);
+
   @Query("select id from orbit_capacity where id=1 for update")
   int quotaLock();
 
   @Query(
       """
-      select count(*)>=:maximum or count(*) filter(where s.user_id=:user)>=:perUser
+      select count(*)>=:maximum or count(*) filter(where s.user_id=:user)>=:perUser or count(*) filter(where s.topic_id=:topic)>=:perTopic
       from orbit_run r join orbit_session s using(session_id)
       where r.status not in ('COMPLETED','CANCELLED','FAILED')
       """)
-  boolean exhausted(String user, int maximum, int perUser);
+  boolean exhausted(String user, String topic, int maximum, int perUser, int perTopic);
 
   @Query(
       """
@@ -40,16 +44,53 @@ interface RunRepository extends Repository<Run, String> {
   List<Run> cold(long age);
 
   record AuditEntry(
+      Long auditId,
+      String sessionId,
+      String topicId,
+      String userId,
+      Run.Actor actor,
+      Run.Stage stage,
+      Run.Rule rule,
       String runId,
       String requestId,
       long policyVersion,
+      Long guardVersion,
       Run.Audit action,
-      java.time.Instant occurred) {}
+      Instant occurred) {}
+
+  String AUDITS =
+      """
+      select a.audit_id,a.session_id,s.topic_id,s.user_id,a.run_id,a.request_id,
+             a.policy_version,a.guard_version,a.action,a.rule,a.created_at as occurred,
+             split_part(a.action,'_',1) as stage,
+             case when a.action='EXECUTION_DENIED' then 'SANDBOX' else 'ORBIT' end as actor
+      from orbit_audit a join orbit_session s on s.session_id=a.session_id
+      """;
 
   @Query(
-      "select run_id,request_id,policy_version,action,created_at as occurred from orbit_audit where"
-          + " run_id in (:ids) order by created_at")
+      AUDITS
+          + " where a.run_id in (:ids) and a.action not like 'OUTPUT_RECHECK%' order by a.audit_id")
   List<AuditEntry> audits(List<String> ids);
+
+  @Query(
+      AUDITS
+          + """
+           where (a.run_id is null or a.action like 'OUTPUT_RECHECK%') and a.created_at<now()-:age*interval '1 second'
+           order by a.audit_id limit 32
+          """)
+  List<AuditEntry> standalone(long age);
+
+  @Modifying
+  @Query(
+      """
+      with archived as (
+        delete from orbit_audit where audit_id=:id and (run_id is null or action like 'OUTPUT_RECHECK%')
+        returning audit_id,request_id,session_id,run_id,created_at
+      )
+      insert into orbit_audit_archive(audit_id,request_id,session_id,run_id,created_at,object_id)
+      select audit_id,request_id,session_id,run_id,created_at,:key from archived
+      """)
+  void archiveStandalone(long id, String key);
 
   @Query("select * from orbit_event where run_id in (:ids) order by sequence")
   List<EventStream.Event> archiveEvents(List<String> ids);
@@ -68,17 +109,20 @@ interface RunRepository extends Repository<Run, String> {
   void evictEvents(String id);
 
   @Modifying
-  @Query("delete from orbit_audit where run_id=:id")
+  @Query("delete from orbit_audit where run_id=:id and action not like 'OUTPUT_RECHECK%'")
   void evictAudits(String id);
 
+  @Modifying
   @Query(
-      "select * from orbit_run where status='COMPLETED' and not memory_processed order by"
-          + " updated_at limit 32 for update skip locked")
-  List<Run> pendingMemory();
+      """
+      update orbit_run set issue=:issue,missing_from=:missing,issue_since=coalesce(issue_since,now())
+      where run_id=:id
+      """)
+  void problem(String id, Run.Issue issue, Long missing);
 
   @Modifying
-  @Query("update orbit_run set memory_processed=true where run_id=:run")
-  void processed(String run);
+  @Query("update orbit_run set issue=null,missing_from=null,issue_since=null where run_id=:id")
+  void recovered(String id);
 
   @Query("select * from orbit_run where run_id=:id")
   Optional<Run> read(String id);
@@ -106,18 +150,44 @@ interface RunRepository extends Repository<Run, String> {
   @Modifying
   @Query(
       """
-      insert into orbit_run(run_id,session_id,request_id,request_key,input_text,policy_version,status)
-      values(:run,:session,:request,:key,:input,:version,'QUEUED')
+      insert into orbit_run(run_id,session_id,request_id,request_key,input_text,policy_version,guard_version,status)
+      values(:run,:session,:request,:key,:input,:version,:guard,'QUEUED')
       """)
-  void admit(String run, String session, String request, String key, String input, long version);
+  void admit(
+      String run,
+      String session,
+      String request,
+      String key,
+      String input,
+      long version,
+      long guard);
 
   @Modifying
   @Query(
       """
-      insert into orbit_audit(request_id,session_id,run_id,policy_version,action)
-      values(:request,:session,:run,:version,:action)
+      insert into orbit_audit(request_id,session_id,run_id,policy_version,guard_version,action,rule)
+      values(:request,:session,:run,:version,:guard,:action,:rule) on conflict do nothing
       """)
-  void audit(String request, String session, String run, long version, Run.Audit action);
+  void audit(
+      String request,
+      String session,
+      String run,
+      long version,
+      long guard,
+      Run.Audit action,
+      Run.Rule rule);
+
+  @Modifying
+  @Query(
+      """
+      insert into orbit_artifact(run_id,artifact_id,path,delivery)
+      select :id,artifact_id,path,delivery
+      from jsonb_to_recordset(cast(:metadata as jsonb)) as f(artifact_id text,path text,delivery text)
+      """)
+  void register(String id, String metadata);
+
+  @Query("select artifact_id,path,delivery from orbit_artifact where run_id=:id order by path")
+  List<ArtifactService.Entry> artifacts(String id);
 
   @Modifying
   @Query("insert into orbit_event(run_id,sequence,kind,content) values(:run,:sequence,:kind,:text)")
@@ -155,15 +225,15 @@ interface RunRepository extends Repository<Run, String> {
   @Modifying
   @Query(
       """
-      update orbit_run set status='SAVING',engine_result=:result,updated_at=now() where run_id=:id
+      update orbit_run set status='SAVING',engine_result=:result,expected_last=:last,updated_at=now() where run_id=:id
       """)
-  void saving(String id, Engine.Result result);
+  void saving(String id, Engine.Result result, long last);
 
   @Modifying
   @Query(
       """
       update orbit_run set status=engine_result,delivery=:delivery,internal_cursor=:cursor,
-      snapshot_id=:snapshot,updated_at=now() where run_id=:id
+      snapshot_id=:snapshot,issue=null,missing_from=null,issue_since=null,updated_at=now() where run_id=:id
       """)
   void finish(String id, Run.Delivery delivery, long cursor, String snapshot);
 }

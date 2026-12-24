@@ -1,36 +1,61 @@
 package io.github.orbit.sandbox;
 
+import io.github.orbit.EngineName;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 public interface Engine {
-  default String name() {
-    return "simulator";
-  }
+  EngineName name();
 
   record Setup(
       String sessionId,
       String userId,
       String topicId,
       long version,
+      long guardVersion,
+      long memoryVersion,
+      long maxBytes,
+      boolean warm,
+      boolean resume,
       String image,
       String skills,
       String audience,
       String memory,
       Map<String, String> files) {}
 
-  default boolean prepare(String box, Setup setup) {
-    return true;
+  boolean prepare(String box, Setup setup);
+
+  void terminate(String box);
+
+  Map<String, String> files(String box, Map<String, String> previous, String output);
+
+  default boolean running(Command command) {
+    return query(command, 0)
+        .filter(report -> report.started() && report.result() == Result.RUNNING)
+        .isPresent();
   }
 
-  default void terminate(String box) {
-    throw new UnsupportedOperationException();
+  final class EventGap extends IllegalStateException {
+    private final long from;
+
+    EventGap(long from) {
+      super("Event gap");
+      this.from = from;
+    }
+
+    public long from() {
+      return from;
+    }
   }
 
-  default Map<String, String> files(String box) {
-    return Map.of();
+  final class InvalidResponse extends IllegalStateException {
+    InvalidResponse(String message) {
+      super(message);
+    }
   }
+
+  final class ExecutionUnknown extends IllegalStateException {}
 
   record Command(String sandboxId, String sessionId, String runId, String input) {}
 
@@ -43,16 +68,21 @@ public interface Engine {
 
   record Fragment(long sequence, String text) {}
 
-  record Report(Result result, boolean started, List<Fragment> fragments, long lastEventId) {
+  record Report(
+      Result result, boolean started, List<Fragment> fragments, long lastEventId, boolean denied) {
+    public Report(Result result, boolean started, List<Fragment> fragments, long lastEventId) {
+      this(result, started, fragments, lastEventId, false);
+    }
+
     public String checkedOutput(Result expected, long cursor) {
-      if (result != expected) throw new IllegalStateException("Result mismatch");
+      if (result != expected) throw new InvalidResponse("Result mismatch");
       long next = cursor + 1;
       StringBuilder text = new StringBuilder();
       for (var part : fragments) {
-        if (part.sequence() != next++) throw new IllegalStateException("Missing event");
+        if (part.sequence() != next++) throw new InvalidResponse("Missing event");
         text.append(part.text());
       }
-      if (lastEventId != next) throw new IllegalStateException("Missing final event");
+      if (lastEventId != next) throw new InvalidResponse("Missing final event");
       return text.toString();
     }
   }
@@ -62,4 +92,8 @@ public interface Engine {
   Report cancel(Command command);
 
   Optional<Report> query(Command command, long cursor);
+
+  default Report collect(Command command, long cursor) {
+    return query(command, cursor).orElseThrow();
+  }
 }

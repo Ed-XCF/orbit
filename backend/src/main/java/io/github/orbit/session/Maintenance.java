@@ -1,18 +1,18 @@
 package io.github.orbit.session;
 
-import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.sandbox.Engine;
 import io.github.orbit.sandbox.SnapshotStore;
-import io.github.orbit.topic.TopicAccess;
 import java.io.IOException;
 import java.util.List;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 
 @Component
 @Profile("local")
@@ -24,40 +24,43 @@ class Maintenance {
   private final SnapshotStore storage;
   private final Changes changes;
 
-  @Value("${orbit.idle-seconds}")
-  private long idle;
-
-  @Value("${orbit.archive-seconds}")
-  private long age;
-
-  @Scheduled(fixedDelayString = "${orbit.poll-ms}")
-  public void maintain() {
-    changes.extract();
-  }
+  private final SessionSettings settings;
 
   @Scheduled(fixedDelayString = "${orbit.poll-ms}")
   public void recycle() {
-    for (var session : changes.reserve(idle)) {
+    for (var session : changes.reserve(settings.idleSeconds())) {
       try {
         engine.terminate(session.sandboxId());
         changes.release(session.sessionId(), session.sandboxId());
-      } catch (RuntimeException failure) {
-        log.warn("Termination pending session={}", session.sessionId());
+      } catch (RestClientException | DataAccessException | IllegalStateException failure) {
+        log.warn(
+            "Termination pending session={} failure={}",
+            session.sessionId(),
+            failure.getClass().getSimpleName());
       }
     }
   }
 
   @Scheduled(fixedDelayString = "${orbit.poll-ms}")
   public void archive() {
-    var cold = runs.cold(age);
+    for (var entry : runs.standalone(settings.archiveSeconds())) {
+      try {
+        var key = storage.saveObject(entry);
+        changes.publishStandalone(entry.auditId(), key);
+      } catch (IOException | DataAccessException | tools.jackson.core.JacksonException failure) {
+        log.warn(
+            "Audit archive pending id={} failure={}",
+            entry.auditId(),
+            failure.getClass().getSimpleName());
+      }
+    }
+    var cold = runs.cold(settings.archiveSeconds());
     if (cold.isEmpty()) return;
     var ids = cold.stream().map(Run::runId).toList();
     var batches =
-        runs.archiveEvents(ids).stream()
-            .collect(java.util.stream.Collectors.groupingBy(EventStream.Event::runId));
+        runs.archiveEvents(ids).stream().collect(Collectors.groupingBy(EventStream.Event::runId));
     var audits =
-        runs.audits(ids).stream()
-            .collect(java.util.stream.Collectors.groupingBy(RunRepository.AuditEntry::runId));
+        runs.audits(ids).stream().collect(Collectors.groupingBy(RunRepository.AuditEntry::runId));
     for (var run : cold) {
       try {
         var id = run.runId();
@@ -66,10 +69,12 @@ class Maintenance {
             || events.getLast().kind() == Run.Kind.RUN_STARTED
             || events.getLast().kind() == Run.Kind.MESSAGE_DELTA) continue;
         var key =
-            storage.save(new EventStream.Archive(id, events, audits.getOrDefault(id, List.of())));
+            storage.saveObject(
+                new EventStream.Archive(id, events, audits.getOrDefault(id, List.of())));
         changes.publish(run, key);
-      } catch (IOException | RuntimeException failure) {
-        log.warn("Archive pending run={}", run.runId());
+      } catch (IOException | DataAccessException | tools.jackson.core.JacksonException failure) {
+        log.warn(
+            "Archive pending run={} failure={}", run.runId(), failure.getClass().getSimpleName());
       }
     }
   }
@@ -80,8 +85,6 @@ class Maintenance {
   static class Changes {
     private final SessionRepository bindings;
     private final RunRepository runs;
-    private final TopicAccess topics;
-    private final Guardrails guards;
 
     @Transactional(rollbackFor = Exception.class)
     public List<SessionService.Session> reserve(long idle) {
@@ -113,32 +116,16 @@ class Maintenance {
     }
 
     @Transactional(rollbackFor = Exception.class)
+    public void publishStandalone(long auditId, String key) {
+      runs.archiveStandalone(auditId, key);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
     public void publish(Run run, String key) {
       if (!runs.lock(run.runId()).orElseThrow().equals(run)) return;
       runs.archived(run.runId(), key);
       runs.evictEvents(run.runId());
       runs.evictAudits(run.runId());
-    }
-
-    @Transactional(rollbackFor = Exception.class)
-    public void extract() {
-      var pending = runs.pendingMemory();
-      if (pending.isEmpty()) return;
-      var sessions = bindings.batch(pending.stream().map(Run::sessionId).toList());
-      for (var run : pending) {
-        if (run.delivery() != Run.Delivery.BLOCKED
-            && run.inputText().matches("^(记住：|我偏好|我的工作习惯是|我的业务背景是).+")) {
-          var s =
-              sessions.stream()
-                  .filter(v -> v.sessionId().equals(run.sessionId()))
-                  .findFirst()
-                  .orElseThrow();
-          var text = run.inputText().replaceFirst("^记住：", "").strip();
-          if (!text.isEmpty() && text.length() <= 128 && guards.display(text, false).equals(text))
-            topics.publish(s.topicId(), s.userId(), run.runId(), text);
-        }
-        runs.processed(run.runId());
-      }
     }
   }
 }

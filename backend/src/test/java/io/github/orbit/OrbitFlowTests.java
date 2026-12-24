@@ -65,6 +65,65 @@ class OrbitFlowTests {
   }
 
   @Test
+  void unavailableRuleMustNotAdmitOrDeliver(@Autowired ApplicationContext context)
+      throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    var worker = context.getBean("runWorker", Runnable.class);
+    String path = "/sessions/" + open() + "/runs";
+    String id =
+        json.readTree(call(path, input, "first", "alice", null).body()).get("run_id").asString();
+    for (int i = 0; i < 5; i++) worker.run();
+    db.sql("update orbit_guard set available=false").update();
+    try {
+      assertThat(call(path, input, "retry", "alice", null).statusCode()).isEqualTo(503);
+      assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).statusCode())
+          .isEqualTo(503);
+      assertThat(call("/runs/" + id + "/artifacts/report", null, null, "alice", null).statusCode())
+          .isEqualTo(503);
+      assertThat(call(path, input, "first", "alice", null).body()).contains(id);
+    } finally {
+      db.sql("update orbit_guard set available=true").update();
+    }
+    assertThat(call(path, input, "retry", "alice", null).statusCode()).isEqualTo(202);
+  }
+
+  @Test
+  void mandatoryRuleSurvivesObservationAndRollback(@Autowired ApplicationContext context)
+      throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    String session = open();
+    String path = "/sessions/" + session + "/runs";
+    db.sql(
+            "insert into orbit_rule(version,deny_input,audiences)"
+                + " values(10,'核对','invoice-mcp'),(11,'分析','invoice-mcp')")
+        .update();
+    db.sql("update orbit_guard set active_version=10,observe_version=11").update();
+    try {
+      assertThat(call(path, input, "mandatory", "alice", null).statusCode()).isEqualTo(422);
+      assertThat(
+              db.sql("select count(*) from orbit_run where session_id=?")
+                  .param(session)
+                  .query(Integer.class)
+                  .single())
+          .isZero();
+      String observed = json.writeValueAsString(java.util.Map.of("input", "分析"));
+      assertThat(call(path, observed, "candidate", "alice", null).statusCode()).isEqualTo(202);
+      assertThat(
+              db.sql(
+                      "select guard_version from orbit_audit where session_id=? and"
+                          + " action='INPUT_OBSERVED'")
+                  .param(session)
+                  .query(Long.class)
+                  .single())
+          .isEqualTo(11);
+    } finally {
+      db.sql("update orbit_guard set active_version=1,observe_version=null").update();
+    }
+    assertThat(call("/sessions/" + open() + "/runs", input, "rollback", "alice", null).statusCode())
+        .isEqualTo(202);
+  }
+
+  @Test
   void untrustedBackendCannotImpersonateMember() throws Exception {
     assertThat(call("/sessions", "{\"topic_id\":\"finance\"}", null, "forged", null).statusCode())
         .isEqualTo(401);
@@ -168,7 +227,8 @@ class OrbitFlowTests {
         var statement = connection.createStatement()) {
       statement.execute("create schema " + schema);
       statement.execute("set search_path to " + schema);
-      for (String file : List.of("001_orbit.sql", "002_lifecycle.sql", "simulation.sql")) {
+      for (String file :
+          List.of("001_orbit.sql", "002_lifecycle.sql", "003_guardrails.sql", "simulation.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
     } catch (SQLException | IOException failure) {
@@ -345,7 +405,14 @@ class OrbitFlowTests {
     } finally {
       db.sql("alter table orbit_event drop constraint inject_failure").update();
     }
-    worker.run();
+    // Final upload succeeded but the simulator is no longer reachable on retry.
+    db.sql("alter table simulated_execution rename to disconnected_execution").update();
+    try {
+      worker.run();
+      assertThat(call("/runs/" + id, null, null, "alice", null).body()).contains("COMPLETED");
+    } finally {
+      db.sql("alter table disconnected_execution rename to simulated_execution").update();
+    }
     assertThat(call("/runs/" + id + "/events/stream", null, null, "alice", null).body())
         .containsOnlyOnce("run.completed");
     assertThat(

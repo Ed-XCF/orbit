@@ -10,6 +10,9 @@ final class AgentEndpoints {
   static final String RUN = "/runs/{run}";
   static final String CANCEL = "/runs/{run}/cancel";
   static final String STREAM = "/runs/{run}/events/stream";
-  static final String FILES = "/files";
+  static final String INSTANCE = "/instance";
+  static final String PROVISION = "/provision";
+  static final String MANIFEST = "/manifest";
+  static final String READ = "/read";
   static final String TERMINATE = "/terminate";
 }

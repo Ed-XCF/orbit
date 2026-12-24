@@ -1,6 +1,10 @@
 package io.github.orbit.topic;
 
+import static io.github.orbit.LiteralRule.matches;
+
+import io.github.orbit.EngineName;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -12,7 +16,7 @@ public class TopicAccess {
   private final TopicRepository topics;
 
   public record Policy(
-      String engine,
+      EngineName engine,
       long policyVersion,
       boolean blockOutput,
       String image,
@@ -20,36 +24,39 @@ public class TopicAccess {
       String audience,
       String denyInput,
       String denyOutput,
-      boolean observe,
+      Long observeVersion,
+      String observeInput,
+      String observeOutput,
+      int maxActive,
+      long maxBytes,
       long memoryVersion) {
     public boolean blocked(String text) {
-      return blockOutput || (!observe && matches(text, denyOutput));
+      return blockOutput || matches(denyOutput, text);
     }
 
     public boolean deniesInput(String text) {
-      return !observe && matches(text, denyInput);
+      return matches(denyInput, text);
     }
 
     public boolean observesInput(String text) {
-      return observe && matches(text, denyInput);
+      return matches(observeInput, text);
     }
 
     public boolean observesOutput(String text) {
-      return observe && matches(text, denyOutput);
-    }
-
-    private boolean matches(String text, String rule) {
-      return rule != null && !rule.isEmpty() && text.contains(rule);
+      return matches(observeOutput, text);
     }
   }
 
-  @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
-  public void publish(String topic, String user, String run, String text) {
-    topics.publish(topic, user, run, text);
+  public record Resources(String image, String skills, String audience, long maxBytes) {}
+
+  public Resources resources(String topic, long version, Policy current) {
+    return version == current.policyVersion()
+        ? new Resources(current.image(), current.skills(), current.audience(), current.maxBytes())
+        : topics.resources(topic, version).orElseThrow();
   }
 
-  public String memory(String topic, String user, long version) {
-    return version == 0 ? "" : topics.memory(topic, user, version).orElseThrow();
+  public List<String> memory(String topic, String user, long version) {
+    return topics.memory(topic, user, version);
   }
 
   public Policy require(String topic, String user, boolean lock) {
