@@ -68,7 +68,7 @@ class SessionService {
             .orElseThrow(() -> new ServiceException(HttpStatus.FORBIDDEN));
     if (execution
         .evaluate(session, run, lock)
-        .filter(d -> claim.audience().equals(d.pinned().audience()))
+        .filter(d -> d.pinned().includes(claim.audience()))
         .isEmpty()) throw new ServiceException(HttpStatus.FORBIDDEN);
     if (run.status() == Run.Status.PREPARING && run.canDispatch())
       throw new ServiceException(CONFLICT);
@@ -124,7 +124,9 @@ class SessionService {
     var previous = runs.previous(id, key);
     if (previous.isPresent()) return new Admission(previous.get().replay(input), false, false);
     var rules = guards.current(true);
-    if (policy.engine() != EngineName.SIMULATOR && !rules.allows(policy.audience()))
+    if (policy.engine() != EngineName.SIMULATOR
+        && !policy.audience().isEmpty()
+        && rules.allowedTargets(policy.audience()).isEmpty())
       throw new ServiceException(HttpStatus.FORBIDDEN);
     if (guards.reject(input) || policy.deniesInput(input) || rules.deniesInput(input)) {
       audit(

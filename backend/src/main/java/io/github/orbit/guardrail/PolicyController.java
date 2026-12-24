@@ -7,6 +7,7 @@ import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,6 +27,11 @@ class PolicyController {
   @ModelAttribute
   void admin(HttpServletRequest request) {
     access.authenticate(request, ServiceCredentials.Caller.ADMIN);
+  }
+
+  @GetMapping
+  PolicyService.Catalog list() {
+    return service.list();
   }
 
   @PostMapping

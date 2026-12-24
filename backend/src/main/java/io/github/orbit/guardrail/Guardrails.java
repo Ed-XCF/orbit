@@ -4,6 +4,7 @@ import static io.github.orbit.LiteralRule.matches;
 
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import java.util.Arrays;
+import java.util.List;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,13 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class Guardrails {
   private final RuleRepository repository;
+
+  // Old rows encode an empty allow-list as the reserved literal "disabled".
+  static List<String> targets(String values) {
+    return Arrays.stream(values.split(","))
+        .filter(v -> !v.isEmpty() && !v.equals("disabled"))
+        .toList();
+  }
 
   public record Rules(
       long version,
@@ -27,7 +35,17 @@ public class Guardrails {
       String observeInput,
       String observeOutput) {
     public boolean allows(String audience) {
-      return audience != null && Arrays.asList(audiences.split(",")).contains(audience);
+      return audience != null && targets(audiences).contains(audience);
+    }
+
+    public String allowedTargets(String requested) {
+      var allowed = targets(audiences);
+      return String.join(",", targets(requested).stream().filter(allowed::contains).toList());
+    }
+
+    public boolean allowsAll(String targets) {
+      return targets != null
+          && (targets.isEmpty() || Arrays.stream(targets.split(",")).allMatch(this::allows));
     }
 
     public boolean deniesInput(String text) {
@@ -47,10 +65,8 @@ public class Guardrails {
     }
   }
 
-  public long storageLimit(long version, Rules current) {
-    return version == current.version()
-        ? current.maxBytes()
-        : repository.preview(version).orElseThrow().maxBytes();
+  public Rules admitted(long version, Rules current) {
+    return version == current.version() ? current : repository.preview(version).orElseThrow();
   }
 
   public Rules current(boolean lock) {
@@ -61,6 +77,20 @@ public class Guardrails {
   private static final Pattern SECRET =
       Pattern.compile(
           "(?i)(?:password|api[_-]?key|token)\\s*[:=]|bearer\\s+|-----BEGIN .*PRIVATE KEY");
+  // Source files may assign an exchanged token to a variable. Reject embedded literals.
+  private static final Pattern EMBEDDED_CREDENTIAL =
+      Pattern.compile(
+          "(?i)-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY-----"
+              + "|\\bbearer[ \\t]+[a-z0-9._~+/=-]{8,}"
+              + "|(?m)^[ \\t]*(?:export[ \\t]+)?(?:password|api[_-]?key|token|client[_-]?secret)"
+              + "[ \\t]*=[ \\t]*[a-z0-9._~+/=-]{8,}[ \\t]*$"
+              + "|(?:password|api[_-]?key|token|client[_-]?secret)"
+              + "[\\x22']?\\s*[:=]\\s*[\\x22'][^\\x22'\\r\\n]+[\\x22']");
+
+  public static boolean embedsCredential(String text) {
+    return EMBEDDED_CREDENTIAL.matcher(text).find();
+  }
+
   private static final Pattern ACCOUNT = Pattern.compile("(?<!\\d)(?:\\d[ -]?){8,}(\\d{4})(?!\\d)");
 
   public boolean reject(String input) {

@@ -124,6 +124,7 @@ class RunTransitions {
         p.image(),
         p.skills(),
         p.audience(),
+        p.resourcesId(),
         memory.available(s, decision.current(), decision.rules()),
         files);
   }

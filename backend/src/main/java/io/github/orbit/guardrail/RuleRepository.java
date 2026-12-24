@@ -1,5 +1,6 @@
 package io.github.orbit.guardrail;
 
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.jdbc.repository.query.Modifying;
@@ -18,6 +19,9 @@ interface RuleRepository extends Repository<RuleRepository.Rule, Long> {
       int maxPerUser,
       int maxPerTopic,
       long maxBytes) {}
+
+  @Query("select * from orbit_rule order by version desc")
+  List<Rule> versions();
 
   @Modifying
   @Query(
@@ -45,9 +49,10 @@ interface RuleRepository extends Repository<RuleRepository.Rule, Long> {
       """
       update orbit_guard set active_version=:version,observe_version=:candidate
       where id=1 and exists(select 1 from orbit_rule where version=:version)
+      and (cast(:expected as bigint) is null or (active_version=:expected and observe_version is not distinct from cast(:observed as bigint)))
       and (cast(:candidate as bigint) is null or exists(select 1 from orbit_rule where version=:candidate))
       """)
-  int activate(long version, Long candidate);
+  int activate(long version, Long candidate, Long expected, Long observed);
 
   String EFFECTIVE =
       """

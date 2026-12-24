@@ -4,6 +4,7 @@ import static io.github.orbit.sandbox.LocalPlatform.checked;
 
 import io.github.orbit.AgentExchange;
 import io.github.orbit.EngineName;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -33,7 +34,7 @@ class RemoteEngine implements Engine {
     return current.started() && current.result() == Result.RUNNING && !current.denied();
   }
 
-  public boolean prepare(String box, Setup setup) {
+  public boolean prepare(String box, Setup setup) throws IOException {
     try {
       platform.connect(box, setup);
       var expected = new AgentExchange.Ready(box, setup.sessionId(), setup.sessionId(), true);

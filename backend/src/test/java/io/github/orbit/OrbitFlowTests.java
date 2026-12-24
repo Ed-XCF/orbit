@@ -228,7 +228,12 @@ class OrbitFlowTests {
       statement.execute("create schema " + schema);
       statement.execute("set search_path to " + schema);
       for (String file :
-          List.of("001_orbit.sql", "002_lifecycle.sql", "003_guardrails.sql", "simulation.sql")) {
+          List.of(
+              "001_orbit.sql",
+              "002_lifecycle.sql",
+              "003_guardrails.sql",
+              "004_admin.sql",
+              "simulation.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
     } catch (SQLException | IOException failure) {

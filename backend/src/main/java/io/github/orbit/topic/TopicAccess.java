@@ -22,6 +22,8 @@ public class TopicAccess {
       String image,
       String skills,
       String audience,
+      String resourcesId,
+      String mcpGrants,
       String denyInput,
       String denyOutput,
       Long observeVersion,
@@ -30,6 +32,10 @@ public class TopicAccess {
       int maxActive,
       long maxBytes,
       long memoryVersion) {
+    public boolean retains(Resources prior) {
+      return McpGrants.retained(prior, this);
+    }
+
     public boolean blocked(String text) {
       return blockOutput || matches(denyOutput, text);
     }
@@ -47,11 +53,33 @@ public class TopicAccess {
     }
   }
 
-  public record Resources(String image, String skills, String audience, long maxBytes) {}
+  public record Resources(
+      String image,
+      String skills,
+      String audience,
+      String resourcesId,
+      String mcpGrants,
+      long maxBytes) {
+    public Resources restrictTo(String allowed) {
+      return new Resources(image, skills, allowed, resourcesId, mcpGrants, maxBytes);
+    }
+
+    public boolean includes(String target) {
+      return audience != null
+          && !audience.isEmpty()
+          && List.of(audience.split(",")).contains(target);
+    }
+  }
 
   public Resources resources(String topic, long version, Policy current) {
     return version == current.policyVersion()
-        ? new Resources(current.image(), current.skills(), current.audience(), current.maxBytes())
+        ? new Resources(
+            current.image(),
+            current.skills(),
+            current.audience(),
+            current.resourcesId(),
+            current.mcpGrants(),
+            current.maxBytes())
         : topics.resources(topic, version).orElseThrow();
   }
 

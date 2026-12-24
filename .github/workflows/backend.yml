@@ -25,6 +25,13 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - run: npm ci && npm test && npm run build
+        working-directory: admin
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,4 +40,8 @@ jobs:
           cache-dependency-path: backend/pom.xml
       - run: ./mvnw -B verify
       - run: python3 local/check.py
+        working-directory: .
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: admin
+      - run: python3 local/check.py --only browser
         working-directory: .

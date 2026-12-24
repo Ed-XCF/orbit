@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from console_check import console
 from lifecycle import audit, memory_policy, platform, policy_switch
 from races import (
     cancellation_in_flight,
@@ -372,6 +373,8 @@ if __name__ == "__main__":
             "restart",
             "platform",
             "cancel",
+            "console",
+            "browser",
             "admin",
             "scenario",
             "races",
@@ -405,6 +408,7 @@ if __name__ == "__main__":
                 "001_orbit.sql",
                 "002_lifecycle.sql",
                 "003_guardrails.sql",
+                "004_admin.sql",
                 "local.sql",
             ):
                 sql(Path("sql", file).read_text())
@@ -457,6 +461,14 @@ if __name__ == "__main__":
                 platform(cloud)
             if only in (None, "cancel"):
                 cancellation_in_flight(cloud)
+            if only == "browser":
+                subprocess.run(
+                    ["node", "admin/test/browser.mjs"],
+                    env=dict(os.environ, ORBIT_URL=BASE, ORBIT_ADMIN_TOKEN=ADMIN),
+                    check=True,
+                )
+            if only in (None, "console"):
+                console(cloud)
             if only in (None, "admin"):
                 administration()
             if only in (None, "scenario"):

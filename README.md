@@ -5,6 +5,35 @@ An enterprise-grade AI agent platform for session management, task orchestration
 
 实现 Orbit 前先读 [架构与实现指南](docs/architecture.md)。文档包含组件边界、接口与状态转换、沙箱目录、故障恢复和验收场景。
 
+## 管理控制台
+
+控制台位于 `admin/`，使用 React、TypeScript 和 Vite，静态资源随 Orbit 的 JAR 和镜像一起交付，运行时无需 CDN 或单独的 Node 服务。当前只在 `local` 配置开放。
+
+### 本地预览
+
+准备 Node.js 24、JDK 25、Python 3.10 以上、psql 与 PostgreSQL 18。设置下文的 `ORBIT_DATABASE_URL`、`ORBIT_DATABASE_USERNAME`、`ORBIT_DATABASE_PASSWORD`，使用允许创建 schema 的本地测试库。从仓库根目录执行以下命令。
+
+```sh
+npm --prefix admin ci
+npm --prefix admin run build
+backend/mvnw -f backend/pom.xml clean package -DskipTests
+python3 local/preview.py
+```
+
+打开 [管理控制台](http://127.0.0.1:18080/admin/)，输入启动时显示的令牌文件中的值。macOS 可另开终端执行 `pbcopy < ~/.orbit/preview/admin-token`。令牌只在页面内存中保留，刷新后需要重新登录。请勿通过 URL、日志或代码传递令牌。
+
+预览服务绑定本机 18080 和 18082 端口，使用独立 schema，首次启动通过管理接口建立“财务分析”示例。按 Ctrl+C 停止。再次启动沿用同一数据库和私有目录，目录默认是 `~/.orbit/preview`，可用 `ORBIT_PREVIEW_ROOT` 指定。开发时可另开终端执行 `ORBIT_URL=http://127.0.0.1:18080 npm --prefix admin run dev`。
+
+### 配置主题
+
+1. 在「主题管理」创建主题，填写名称、稳定的主题 ID 和描述。主题默认未启用。
+2. 在「资源配置」导入 Skill 目录或直接填写 SKILL.md。可上传换票程序，再为每个 MCP 服务选择目标、指定地址、允许的工具和使用的换票程序。全局护栏控制可选的服务目标。
+3. 在「运行设置」选择本地批准的沙箱镜像、并发和存储上限。在「主题护栏」设置输入和输出拦截词。引擎固定为 dsh-agent，用户记忆按主题和用户自动管理。
+4. 在「成员管理」输入企业用户 ID。成员授权和撤销、主题启停立即生效，版本切换保留成员名单。本地不会请求真实的企业目录。
+5. 资源与设置按主题共享草稿。检查「发布版本」中的变更范围后发布，或仅观察护栏。打开「版本记录」查看历史文件，恢复成草稿或切换生效版本。可在「全局护栏」新建策略、样本测试、观察、启用和回滚。
+
+本地资源包支持 UTF-8 文本，含脚本与嵌套目录，每个 Skill 最多 256 个文件，主题文件合计不超过 8 MiB。请勿上传真实密钥。模拟器按授权范围分发只读文件，换票由内置模拟实现，不执行上传的程序，也不访问填写的 HTTPS 服务。可用模拟指令 `调用工具 invoice-mcp query` 验证工具授权。
+
 ## 后端
 
 后端位于 `backend/`，Maven 坐标为 `io.github.orbit:orbit`，根包为 `io.github.orbit`。
@@ -18,12 +47,12 @@ An enterprise-grade AI agent platform for session management, task orchestration
 | `sandbox` | AGS 实例操作、引擎通信、文件快照与恢复 |
 | `guardrail` | 全局规则、输入输出检查与执行约束 |
 
-各模块以 `package-info.java` 声明，当前由 session 编排 topic、sandbox、guardrail。新增调用时按需声明，禁止循环依赖。
+各模块以 `package-info.java` 声明，当前由 session 编排 topic、sandbox、guardrail。topic 通过 sandbox 的对象存储接口暂存资源，并读取 guardrail 的全局授权。新增调用时按需声明，禁止循环依赖。
 共享技术件平铺根包。本地联调使用 local 配置。
 
 ### 构建和运行
 
-安装 JDK 25，设置 `JAVA_HOME` 后执行：
+只构建后端可直接使用 JDK 25。需要控制台时，先按上面的步骤构建 `admin/dist`。设置 `JAVA_HOME` 后执行以下命令。
 
 ```sh
 cd backend
@@ -78,7 +107,7 @@ python3 local/check.py
 需要保留环境时，在空库按顺序执行以下命令。先确保 psql 与 JDBC 指向同一数据库。
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/local.sql
+psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/local.sql
 export SPRING_PROFILES_ACTIVE=local SERVER_ADDRESS=127.0.0.1
 export ORBIT_OBJECT_ROOT="$(mktemp -d)" ORBIT_MOCK_ROOT="$(mktemp -d)"
 export ORBIT_SERVICE_TOKEN="$(openssl rand -hex 32)"
@@ -93,7 +122,7 @@ java -jar backend/target/orbit-0.0.1-SNAPSHOT.jar
 kill "$mock_pid"
 ```
 
-重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境顺序执行 002、003 和 local。Spring Modulith 自动管理本地事件日志表。请勿在已有模拟数据的库混用两套种子脚本。
+重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境顺序执行 002、003、004 和 local。已有 003 及业务数据的环境只执行一次 `sql/004_admin.sql`，保留既有版本和授权。Spring Modulith 自动管理本地事件日志表。请勿在已有模拟数据的库混用两套种子脚本。
 
 企业后端携带 `Authorization: Bearer <ORBIT_SERVICE_TOKEN>` 与 `X-User-Id: alice`。联调成员为 finance 下的 alice、bob 和 contracts 下的 alice。
 
@@ -106,10 +135,14 @@ kill "$mock_pid"
 
 ### 管理与运行
 
-本地联调使用五个独立凭证，企业后端、管理端、身份回调、沙箱管理、引擎端口分别对应 SERVICE、ADMIN、IDENTITY、PLATFORM、AGENT。每个凭证至少 32 个字符，管理凭证留空时管理入口不可用。管理请求携带 `Authorization: Bearer <ORBIT_ADMIN_TOKEN>`，完整示例见 [管理接口联调](local/check.py)。
+手动启动后使用同源路径 `/admin/` 进入控制台，登录时填写 `ORBIT_ADMIN_TOKEN`。本地联调使用五个独立凭证，企业后端、管理端、身份回调、沙箱管理、引擎端口分别对应 SERVICE、ADMIN、IDENTITY、PLATFORM、AGENT。每个凭证至少 32 个字符，管理凭证留空时管理入口不可用。管理请求携带 `Authorization: Bearer <ORBIT_ADMIN_TOKEN>`，完整示例见 [管理接口联调](local/check.py)。
 
 | 请求 | 用途 |
 |---|---|
+| `GET /admin/topics`、`GET /admin/topics/{topic}` | 管理目录、成员、版本列表、草稿或当前配置 |
+| `GET /admin/topics/{topic}/releases/{version}` | 查询不可变的历史版本与资源文件 |
+| `POST /admin/topics/{topic}/draft`、`/publish`、`/discard` | 先保存完整草稿，再原子发布或放弃。新建省略 revision，编辑需携带当前修订号，冲突返回 409 |
+| `GET /admin/policies` | 查询全局策略版本和生效、观察指针 |
 | `POST /admin/topics/{topic}/releases` | 创建不可覆盖的主题资源与策略版本，配置镜像、技能、获准的 MCP 和资源上限 |
 | `POST /admin/topics/{topic}/active`、`/members` | 选择生效版本或回滚、管理主题开关与成员资格。选择 observe 为 true 的版本只切换观察规则，保留原强制版本 |
 | `POST /admin/policies`、`POST /admin/policies/{version}/test` | 登记全局规则并用样本预览判断 |
@@ -122,12 +155,12 @@ kill "$mock_pid"
 
 - 两段 HTTP 与 SSE 使用真实网络。内部 SSE 约定用 Last-Event-ID 和 through 指定左开右闭的连续区间，引擎发送到 through 后关闭本次响应。Orbit 持续查询并续订，先确认首条启动事件，每批缺口从上次安全位置补读。该约定须与真实 dsh-agent 联调。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟文件访问和网络请求验证拒绝与审计。沙箱不执行 Shell，不提供操作系统级隔离。工作负载证明、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
 - COS 使用私有目录模拟，文件按内容摘要保存，按清单增量读取历史与工作区。缺失的路径表示删除。最终清单校验后保留保存回执，重建只读 PostgreSQL 已提交的快照。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。归档包含事件和关联审计。输入拦截只保存请求级摘要，独立归档后保留检索索引。
-- 管理员发布版本后显式切换生效指针。主题规则支持字面匹配与观察模式，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述。完成事件只传 Run 编号，异步提取后按主题和用户独立发布。热复用沿用已加载版本，下次创建沙箱时按最新策略重新过滤。
+- 管理控制台发布时在同一事务登记版本并切换指针，原有单资源接口仍可分开登记和切换。主题规则支持字面匹配与观察模式，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述。完成事件只传 Run 编号，异步提取后按主题和用户独立发布。热复用沿用已加载版本，下次创建沙箱时按最新策略重新过滤。
 - 失联保留绑定并停止换票。对无法恢复的 UNKNOWN 实例，管理员必须先独立确认旧沙箱已终止并核实业务结果，再调用数据库过程 `resolve_lost_run(run_id, sandbox_id, 首个缺失序号或 NULL, 终止证据, 业务结果)`。该过程保留原记录和上次快照，发布失败事件。
 
 ### 验收入口
 
-`python3 local/check.py` 默认运行全部场景。定位失败时追加 `--only` 和下表中的单组参数。每次运行使用独立测试数据，模拟服务只绑定回环地址。
+更新控制台后先重新构建前端和 JAR。`npm --prefix admin test` 校验编辑逻辑。`python3 local/check.py` 默认运行全部服务端场景。浏览器测试单独执行，先在 admin 目录运行 `npx playwright install chromium`，再回仓库根目录运行 `python3 local/check.py --only browser`。定位失败时追加 `--only` 和下表中的单组参数。每次运行使用独立测试数据，模拟服务只绑定回环地址。
 
 | 参数或测试类 | 主要断言 |
 |---|---|
@@ -138,6 +171,8 @@ kill "$mock_pid"
 | `races`、`cancel` | 双节点初始化和受理竞争、同用户并行、迟到取消、派发途中取消、活跃订阅撤权 |
 | `tail`、`unknown` | 终态先于最后两条事件、未知业务结果保持占用 |
 | `platform`、`memory` | 两类端口凭证隔离、增量传输、删除与重建、同用户不同会话的记忆版本、跨用户和跨主题隔离 |
+| `console` | 管理鉴权、草稿与冲突保护、发布、资源分发、目标交集、文件恢复和回滚 |
+| `browser` | 从打包后的管理页面创建主题、上传目录、绑定换票程序、授权成员、发布与回滚、测试全局规则 |
 | `admin`、`policy`、`audit` | 策略预览、观察、发布与回滚、输入拒绝和执行拦截的审计归档 |
 | `scenario` | 脱敏与历史、文件下载、换票声明错配、失联与回收、归档复查、人工结案 |
 

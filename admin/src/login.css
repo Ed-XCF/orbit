@@ -1,0 +1,168 @@
+/* Sign-in */
+.login {
+  display: grid;
+  place-items: center;
+  background: #f3f6fb;
+  padding: 28px;
+  min-height: 100dvh;
+}
+.login-box {
+  width: min(926px, 100%);
+  min-height: 532px;
+  display: grid;
+  grid-template-columns: 46% 54%;
+  border: 1px solid #dfe6f2;
+  border-radius: 22px;
+  box-shadow:
+    0 22px 65px #1c427812,
+    0 4px 12px #1c427807;
+  background: white;
+  overflow: hidden;
+}
+.poster {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 38px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 100%;
+  color: white;
+  background:
+    radial-gradient(ellipse at 70% 44%, #507bff, transparent 61%),
+    linear-gradient(145deg, #1634a7, #2448d2 65%, #112e9d);
+}
+.poster .brand,
+.poster .brand strong,
+.poster .brand span,
+.poster h1 {
+  color: inherit;
+}
+.poster .brand span,
+.poster p {
+  color: #e2eaff;
+}
+.poster-copy p {
+  margin-top: 6px;
+}
+.sky {
+  position: absolute;
+  left: 57%;
+  top: 46%;
+  height: 0;
+  width: 0;
+  z-index: -1;
+  transform: rotate(-29deg);
+}
+.sky > div,
+.sky > span {
+  position: absolute;
+  border: 1px solid #ffffff55;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.sky > div:nth-child(1) {
+  width: 220px;
+  height: 126px;
+}
+.sky > div:nth-child(2) {
+  width: 328px;
+  height: 208px;
+}
+.sky > div:nth-child(3) {
+  width: 492px;
+  height: 304px;
+}
+.sky > div:nth-child(4) {
+  width: 666px;
+  height: 404px;
+}
+.sky > div:after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 18px #b9dbff;
+  left: 50%;
+  top: -5px;
+}
+.sky > div:nth-child(1):after {
+  left: 83%;
+  top: 11%;
+  width: 8px;
+  height: 8px;
+}
+.sky > div:nth-child(2):after {
+  left: 8%;
+  top: 76%;
+  width: 17px;
+  height: 17px;
+}
+.sky > div:nth-child(3):after {
+  left: 51%;
+  top: 98%;
+  width: 8px;
+  height: 8px;
+}
+.sky > div:nth-child(4):after {
+  left: 30%;
+  top: 3%;
+}
+.sky > span {
+  height: 90px;
+  width: 90px;
+  background: radial-gradient(circle at 52% 7%, white, #ccdfff 28%, #668eff 64%, #2e53dd 82%);
+  border: none;
+  box-shadow: 0 10px 42px #082ab396;
+}
+.login-box form {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  padding: 48px clamp(38px, 5vw, 70px);
+}
+.key {
+  background: var(--soft);
+  color: var(--blue);
+  border-radius: 13px;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 19px;
+}
+.login h2 {
+  font-size: 24px;
+  margin-bottom: 8px;
+}
+.login label {
+  margin: 30px 0 8px;
+}
+.password {
+  position: relative;
+}
+.password input:not([type="checkbox"]) {
+  height: 45px;
+  padding-right: 42px;
+}
+.password .icon {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+}
+.login .problem {
+  margin: 14px 0 0;
+}
+.login .enter {
+  height: 44px;
+  margin: 22px 0 19px;
+  font-size: 14px;
+}
+.login small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #718097;
+  font-size: 12px;
+}

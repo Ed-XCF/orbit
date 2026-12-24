@@ -23,7 +23,12 @@ public interface PlatformExchange {
       long memoryVersion,
       long maxBytes) {}
 
-  record Provision(Instance instance, String skills, String memory, Map<String, String> files) {}
+  record Provision(
+      Instance instance,
+      String skills,
+      String memory,
+      Map<String, String> files,
+      TopicResources resources) {}
 
   record Receipt(Boolean terminated) {}
 

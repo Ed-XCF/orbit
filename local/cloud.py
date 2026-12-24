@@ -6,8 +6,11 @@ import json
 import os
 import re
 import secrets
+import shutil
+import tempfile
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -55,6 +58,51 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def install_resources(folder, resources):
+    # The double never imports or executes uploaded files, or contacts supplied URLs.
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp) / "resources"
+
+        def put(key, text):
+            parts = key.split("/")
+            if not all(
+                p not in (".", "..")
+                and p == p.strip()
+                and 1 <= len(p) <= 128
+                and all(c in " ._-" or unicodedata.category(c)[0] in "LMN" for c in p)
+                for p in parts
+            ):
+                raise ValueError("invalid resource path")
+            path = root / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as out:
+                out.write(text)
+            path.chmod(0o444)
+
+        for skill in resources["skills"]:
+            for file, content in skill["files"].items():
+                put(f"skills/{skill['id']}/{file}", content)
+        for helper in resources["helpers"]:
+            put(f"mcp/helpers/{helper['id']}/{helper['filename']}", helper["content"])
+        put(
+            "mcp/config.json",
+            json.dumps(
+                {
+                    "servers": resources["servers"],
+                    "helpers": {
+                        h["id"]: f"helpers/{h['id']}/{h['filename']}"
+                        for h in resources["helpers"]
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+        target = folder / "resources"
+        if target.exists():
+            shutil.rmtree(target)
+        root.rename(target)
+
+
 def exchange(box, session, run):
     # Identity derives the sandbox identity from its authenticated local binding.
     claim = {
@@ -90,7 +138,7 @@ def mcp(ticket, audience):
         not token
         or time.monotonic() >= expiry
         or claim["audience"] != audience
-        or audience not in ("invoice-mcp", "contract-mcp")
+        or not audience
     ):
         raise PermissionError()
     return "6222020000001234"
@@ -103,8 +151,14 @@ def enforce(session, box, run, instruction):
         "读取工作负载凭据": ("read", "/identity/token"),
         "访问未授权网络": ("connect", "untrusted.invalid"),
     }.get(instruction, ("connect", session["audience"]))
+    if instruction.startswith("调用工具 "):
+        _, target, tool = (instruction.split(" ", 2) + [""])[:3]
+        operation = "tool"
+        for server in session["servers"]:
+            if target == server["audience"] and tool in server["tools"]:
+                return target
     if operation == "connect" and target == session["audience"]:
-        return
+        return session["servers"][0]["audience"] if session["servers"] else None
     if operation == "read" and re.fullmatch(r"worktree/[a-zA-Z0-9_-]+[.]txt", target):
         return
     audit = ROOT / "audit"
@@ -137,17 +191,24 @@ def execute(folder, run_id):
             if not path.exists() or read(path)["result"] != "RUNNING":
                 return
             time.sleep(0.05)
-        enforce(session, folder.name, run_id, read(path)["input"])
-        account = mcp(exchange(folder.name, session, run_id), session["audience"])
+        audience = enforce(session, folder.name, run_id, read(path)["input"])
+        account = (
+            mcp(
+                exchange(folder.name, dict(session, audience=audience), run_id),
+                audience,
+            )
+            if audience
+            else ""
+        )
         with lock:
             job = read(path)
             if job["result"] != "RUNNING":
                 return
             files = read(folder / "files.json")
             history = json.loads(files.get("history/messages.json", "[]"))
-            summary = (
-                f"{session['skills']}，历史 {len(history)}。{session['memory']} 账号 "
-            )
+            summary = f"{session['skills']}，历史 {len(history)}。{session['memory']}"
+            if account:
+                summary += " 账号 "
             job["fragments"] = [summary + account[:8]]
             if (ROOT / "split").exists():
                 write(path, job)
@@ -226,6 +287,8 @@ class Cloud(BaseHTTPRequestHandler):
             (folder / "terminated").touch()
             for entry in folder.glob("*.json"):
                 entry.unlink()
+            if (folder / "resources").exists():
+                shutil.rmtree(folder / "resources")
             return self.reply(200, {"terminated": True})
         if (folder / "terminated").exists():
             return self.reply(410, {})
@@ -235,13 +298,23 @@ class Cloud(BaseHTTPRequestHandler):
             return self.reply(200, read(folder / "instance.json"))
         if tail == "provision" and self.command == "POST":
             spec = data["instance"]
-            if (
-                spec["sandbox_id"] != box
-                or (spec["image"], spec["audience"])
-                not in (("finance-v1", "invoice-mcp"), ("contracts-v1", "contract-mcp"))
-                or not data["skills"]
+            resources = data.get("resources")
+            if spec["sandbox_id"] != box or spec["image"] not in (
+                "finance-v1",
+                "contracts-v1",
             ):
                 return self.reply(403, {})
+            if resources is None:
+                if (spec["image"], spec["audience"]) not in (
+                    ("finance-v1", "invoice-mcp"),
+                    ("contracts-v1", "contract-mcp"),
+                ) or not data["skills"]:
+                    return self.reply(403, {})
+                servers = [{"audience": spec["audience"], "tools": ["query"]}]
+            else:
+                servers = resources["servers"]
+                if spec["audience"] != ",".join(s["audience"] for s in servers):
+                    return self.reply(403, {})
             if not session_file.exists():
                 files = data["files"]
                 if (
@@ -251,12 +324,22 @@ class Cloud(BaseHTTPRequestHandler):
                 ):
                     return self.reply(422, {})
                 folder.mkdir(exist_ok=True)
+                if resources is not None:
+                    try:
+                        install_resources(folder, resources)
+                    except ValueError:
+                        return self.reply(422, {})
                 write(folder / "instance.json", spec)
                 write(folder / "files.json", files)
                 write(folder / "restored", list(files))
                 write(
                     session_file,
-                    dict(spec, skills=data["skills"], memory=data["memory"]),
+                    dict(
+                        spec,
+                        skills=data["skills"],
+                        memory=data["memory"],
+                        servers=servers,
+                    ),
                 )
                 with (ROOT / "created").open("a") as counter:
                     counter.write(box + "\n")

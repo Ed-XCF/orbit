@@ -3,8 +3,11 @@ package io.github.orbit.sandbox;
 import io.github.orbit.PlatformExchange;
 import io.github.orbit.PlatformExchange.Instance;
 import io.github.orbit.PlatformExchange.Provision;
+import io.github.orbit.TopicResources;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
@@ -18,6 +21,17 @@ import org.springframework.web.client.HttpClientErrorException;
 @RequiredArgsConstructor
 class LocalPlatform {
   private final PlatformExchange platform;
+  private final SnapshotStore objects;
+
+  private TopicResources load(Engine.Setup setup) throws IOException {
+    if (setup.resourcesId() == null) return null;
+    var resources = objects.load(setup.resourcesId(), TopicResources.class);
+    var allowed = List.of(setup.audience().split(","));
+    var servers = resources.servers().stream().filter(s -> allowed.contains(s.audience())).toList();
+    var required = servers.stream().map(TopicResources.Server::helper).toList();
+    var helpers = resources.helpers().stream().filter(h -> required.contains(h.id())).toList();
+    return new TopicResources(resources.skills(), servers, helpers);
+  }
 
   static <T> T checked(ResponseEntity<T> response) {
     Assert.state(
@@ -27,7 +41,7 @@ class LocalPlatform {
   }
 
   // The persisted creation key also identifies the instance in the local double.
-  void connect(String box, Engine.Setup setup) {
+  void connect(String box, Engine.Setup setup) throws IOException {
     var expected =
         new Instance(
             box,
@@ -48,7 +62,9 @@ class LocalPlatform {
       actual =
           checked(
               platform.provision(
-                  box, new Provision(expected, setup.skills(), setup.memory(), setup.files())));
+                  box,
+                  new Provision(
+                      expected, setup.skills(), setup.memory(), setup.files(), load(setup))));
     }
     if (!expected.equals(actual)) throw new Engine.InvalidResponse("Invalid sandbox binding");
   }

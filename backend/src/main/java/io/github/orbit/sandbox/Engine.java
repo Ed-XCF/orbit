@@ -1,6 +1,7 @@
 package io.github.orbit.sandbox;
 
 import io.github.orbit.EngineName;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,10 +22,11 @@ public interface Engine {
       String image,
       String skills,
       String audience,
+      String resourcesId,
       String memory,
       Map<String, String> files) {}
 
-  boolean prepare(String box, Setup setup);
+  boolean prepare(String box, Setup setup) throws IOException;
 
   void terminate(String box);
 

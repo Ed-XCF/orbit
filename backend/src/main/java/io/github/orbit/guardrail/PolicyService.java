@@ -3,7 +3,6 @@ package io.github.orbit.guardrail;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
@@ -24,14 +23,39 @@ class PolicyService {
       @Positive long version,
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
-      @NotEmpty @Size(max = 64)
-          List<@NotNull @Pattern(regexp = "[a-z0-9_-]{1,128}") String> audiences,
+      @NotNull @Size(max = 64)
+          List<@NotNull @Pattern(regexp = "(?!disabled$)[a-z0-9_-]{1,128}") String> audiences,
       @Positive int maxActive,
       @Positive int maxPerUser,
       @Positive int maxPerTopic,
       @Positive @Max(8388608) long maxBytes) {}
 
-  record Selection(@Positive long version, @Positive Long observeVersion) {
+  record Catalog(long activeVersion, Long observeVersion, List<Draft> versions) {}
+
+  Catalog list() {
+    var current = guards.current(false);
+    var versions =
+        rules.versions().stream()
+            .map(
+                rule ->
+                    new Draft(
+                        rule.version(),
+                        rule.denyInput(),
+                        rule.denyOutput(),
+                        Guardrails.targets(rule.audiences()),
+                        rule.maxActive(),
+                        rule.maxPerUser(),
+                        rule.maxPerTopic(),
+                        rule.maxBytes()))
+            .toList();
+    return new Catalog(current.version(), current.observeVersion(), versions);
+  }
+
+  record Selection(
+      @Positive long version,
+      @Positive Long observeVersion,
+      @Positive Long expectedVersion,
+      @Positive Long expectedObserveVersion) {
     void selfCheck() {
       if (observeVersion != null && observeVersion == version)
         throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
@@ -51,7 +75,7 @@ class PolicyService {
             draft.version(),
             draft.denyInput(),
             draft.denyOutput(),
-            String.join(",", draft.audiences()),
+            draft.audiences().isEmpty() ? "disabled" : String.join(",", draft.audiences()),
             draft.maxActive(),
             draft.maxPerUser(),
             draft.maxPerTopic(),
@@ -71,7 +95,13 @@ class PolicyService {
   @Transactional(rollbackFor = Exception.class)
   public void activate(Selection selection) {
     selection.selfCheck();
-    if (rules.activate(selection.version(), selection.observeVersion()) != 1)
-      throw new ServiceException(HttpStatus.NOT_FOUND);
+    if (rules.activate(
+            selection.version(),
+            selection.observeVersion(),
+            selection.expectedVersion(),
+            selection.expectedObserveVersion())
+        != 1)
+      throw new ServiceException(
+          selection.expectedVersion() == null ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT);
   }
 }

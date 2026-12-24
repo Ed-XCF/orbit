@@ -152,6 +152,10 @@ public class SnapshotStore {
     return storage.objectRoot.resolve("final-" + runId);
   }
 
+  public String fingerprint(Object value) {
+    return digest(mapper.writeValueAsBytes(value));
+  }
+
   public String saveObject(Object value) throws IOException {
     return store(mapper.writeValueAsBytes(value));
   }

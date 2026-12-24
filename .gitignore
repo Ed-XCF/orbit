@@ -26,6 +26,9 @@ replay_pid*
 # Local and build output
 .DS_Store
 backend/target/
+admin/dist/
+admin/node_modules/
+.playwright-cli/
 __pycache__/
 .ruff_cache/
 .env

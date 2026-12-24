@@ -27,10 +27,13 @@ class ExecutionAccess {
     var policy = current.get();
     var rules = guards.current(lock);
     var pinned = topics.resources(session.topicId(), run.policyVersion(), policy);
-    long limit = Math.min(pinned.maxBytes(), guards.storageLimit(run.guardVersion(), rules));
+    var admitted = guards.admitted(run.guardVersion(), rules);
+    long limit = Math.min(pinned.maxBytes(), admitted.maxBytes());
+    if (session.engine() != EngineName.SIMULATOR)
+      pinned = pinned.restrictTo(admitted.allowedTargets(pinned.audience()));
     if (session.engine() != EngineName.SIMULATOR
-        && (!rules.allows(pinned.audience())
-            || !pinned.audience().equals(policy.audience())
+        && (!rules.allowsAll(pinned.audience())
+            || !policy.retains(pinned)
             || !pinned.image().equals(policy.image())
             || policy.deniesInput(run.inputText())
             || rules.deniesInput(run.inputText())
