@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -379,6 +380,7 @@ if __name__ == "__main__":
             "browser",
             "admin",
             "scenario",
+            "edvabe",
             "races",
         ],
     )
@@ -402,6 +404,7 @@ if __name__ == "__main__":
             ORBIT_IDLE_SECONDS="1",
             ORBIT_ARCHIVE_SECONDS="1",
         )
+        env["ORBIT_SANDBOX"] = "edvabe" if only == "edvabe" else "mock"
         env["SPRING_DATASOURCE_HIKARI_SCHEMA"] = SCHEMA
         sql("create schema " + SCHEMA)
         processes = []
@@ -417,7 +420,7 @@ if __name__ == "__main__":
                 sql(Path("sql", file).read_text())
             if Path("local/cloud.py").exists():
                 processes.append(
-                    subprocess.Popen(["python3", "local/cloud.py"], env=env)
+                    subprocess.Popen([sys.executable, "local/cloud.py"], env=env)
                 )
                 wait_for(CLOUD + "/health", processes[-1])
             processes.append(
@@ -443,6 +446,10 @@ if __name__ == "__main__":
                 wait_for(BASE + "/actuator/health", processes[-1])
 
             cloud = Path(root, "cloud")
+            if only == "edvabe":
+                from edvabe_check import edvabe
+
+                edvabe(root)
             if only in (None, "handoff"):
                 failover(cloud, restart)
                 first_ticket(cloud)
@@ -499,3 +506,8 @@ if __name__ == "__main__":
                         process.kill()
                         process.wait(timeout=5)
             sql("drop schema " + SCHEMA + " cascade")
+            if only == "edvabe":
+                from edvabe import terminate
+
+                for binding in Path(root, "cloud").glob("box_*/e2b.json"):
+                    terminate(json.loads(binding.read_text()))

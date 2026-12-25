@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -38,6 +39,50 @@ if (
 ):
     raise ValueError("Provide independent mock credentials")
 lock = threading.RLock()
+mode = os.environ.get("ORBIT_SANDBOX", "mock")
+if mode == "edvabe":
+    import edvabe
+elif mode != "mock":
+    raise ValueError("Unknown ORBIT_SANDBOX")
+
+
+box_locks = weakref.WeakValueDictionary()
+
+
+def state_lock(box):
+    if mode == "mock":
+        return lock
+    with lock:
+        return box_locks.setdefault(box, threading.RLock())
+
+
+def run_agent(folder, path, session):
+    binding = read(folder / "e2b.json")
+    prompt = read(path)["input"]
+    for text in edvabe.chat(binding, session, prompt):
+        with state_lock(folder.name):
+            job = read(path)
+            if not job.get("cancelling"):
+                job["fragments"].append(text)
+                write(path, job)
+
+    # The chat API cannot cancel by Run ID. Keep the lease until the stream ends.
+    with state_lock(folder.name):
+        job = read(path)
+        if job.get("cancelling"):
+            job["result"] = "CANCELLED"
+        else:
+            files = read(folder / "files.json")
+            history = json.loads(files["history/messages.json"])
+            history.append({"input": prompt, "output": "".join(job["fragments"])})
+            files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
+            if total_bytes(files) > session["max_bytes"]:
+                job["result"] = "FAILED"
+            else:
+                # Stage once. Orbit retries the manifest in SAVING on transfer errors.
+                write(folder / "pending.json", files)
+                job["result"] = "COMPLETED"
+        write(path, job)
 
 
 def write(path, obj):
@@ -143,6 +188,14 @@ def execute(folder, run_id):
                 return
             time.sleep(0.05)
         audience = execution.authorize(read(path)["input"])
+        if mode == "edvabe":
+            try:
+                return run_agent(folder, path, session)
+            except edvabe.FAILURES as error:
+                print("Edvabe run failed", type(error).__name__, flush=True)
+                with state_lock(folder.name):
+                    lost.add((folder.name, run_id))
+                return
         account = (
             mcp(
                 exchange(folder.name, dict(session, audience=audience), run_id),
@@ -177,7 +230,7 @@ def execute(folder, run_id):
             job["result"] = "COMPLETED"
             write(path, job)
     except (OSError, ValueError) as error:
-        with lock:
+        with state_lock(folder.name):
             if not path.exists():
                 return
             job = read(path)
@@ -253,6 +306,11 @@ class Cloud(BaseHTTPRequestHandler):
             folder.mkdir(exist_ok=True)
             if any(read(p)["result"] == "RUNNING" for p in folder.glob("r_*.json")):
                 return self.reply(409, {})
+            if mode == "edvabe" and (folder / "e2b.json").exists():
+                try:
+                    edvabe.terminate(read(folder / "e2b.json"))
+                except edvabe.FAILURES:
+                    return self.reply(503, {})
             (folder / "terminated").touch()
             for entry in folder.glob("*.json"):
                 entry.unlink()
@@ -301,6 +359,16 @@ class Cloud(BaseHTTPRequestHandler):
                         install_resources(folder, resources)
                     except ValueError:
                         return self.reply(422, {})
+                if mode == "edvabe":
+                    try:
+                        binding = edvabe.provision(folder, data)
+                    except edvabe.FAILURES as error:
+                        print(
+                            "Edvabe provision failed", type(error).__name__, flush=True
+                        )
+                        return self.reply(503, {})
+                    write(folder / "e2b.json", binding)
+                    (folder / "e2b.json").chmod(0o600)
                 write(folder / "instance.json", spec)
                 write(folder / "files.json", files)
                 write(folder / "restored", list(files))
@@ -320,6 +388,13 @@ class Cloud(BaseHTTPRequestHandler):
             return self.reply(409, {})
         session = read(session_file)
         if tail in ("manifest", "read"):
+            pending = folder / "pending.json"
+            if mode == "edvabe" and pending.exists():
+                try:
+                    edvabe.save(read(folder / "e2b.json"), read(pending))
+                except edvabe.FAILURES:
+                    return self.reply(503, {})
+                pending.replace(folder / "files.json")
             files = read(folder / "files.json")
             hashes = {
                 k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()
@@ -401,7 +476,15 @@ class Cloud(BaseHTTPRequestHandler):
                     target=execute, args=(folder, run), daemon=True
                 ).start()
         elif parts[2:] == ["cancel"] and self.command == "POST":
-            if not job or job["result"] == "RUNNING":
+            if (
+                mode == "edvabe"
+                and job
+                and job["result"] == "RUNNING"
+                and not job.get("denied")
+            ):
+                job["cancelling"] = True
+                write(path, job)
+            elif not job or job["result"] == "RUNNING":
                 job = job or {"started": False, "fragments": []}
                 job["result"] = "CANCELLED"
                 write(path, job)
@@ -459,7 +542,8 @@ class Cloud(BaseHTTPRequestHandler):
             (ROOT / "submit-waiting").touch()
             while (ROOT / "delay-submit").exists():
                 time.sleep(0.02)
-        with lock:
+        box = self.path.split("/", 3)
+        with state_lock(box[2] if len(box) > 2 else ""):
             self.handle_api()
         if preparing:
             (ROOT / "create-returned").touch()

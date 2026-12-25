@@ -98,7 +98,33 @@ docker build -t orbit:local .
 
 部署目标统一为腾讯云国际站。企业网络使用 VPC 与内网 CLB，镜像使用 TCR，状态库使用 [TencentDB for PostgreSQL 18](https://indonesia.tencentcloud.com/document/product/409/59717)，文件和归档使用 [COS](https://www-sg.tencentcloud.com/document/product/436/34688)，模型接入目标为 [TokenHub 国际站](https://indonesia.tencentcloud.com/document/product/1300/78941)。身份服务、用户目录与 MCP 由企业提供。
 
-沙箱目标为腾讯云 AGS，管理端按架构稿采用 E2B 兼容接口。目标地域的国际站开通资格、自定义镜像、内网路径、身份凭据与隔离能力都待实测。当前只提供本地替身，未接入云账号。地域未定，不预填任何云端地址。
+沙箱目标为腾讯云 AGS，管理端按架构稿采用 E2B 兼容接口。目标地域的国际站开通资格、自定义镜像、内网路径、身份凭据与隔离能力都待实测。本地支持 Mock 和 Edvabe 容器两种方式，未接入云账号。地域未定，不预填任何云端地址。
+
+### 用 OrbStack 测试 E2B 和 dsh-agent
+
+在 Mac 上启动 OrbStack 与本机 PostgreSQL，准备 JDK 25、psql、Go 1.24+、uv 和带 HTTP 入口的 dsh-agent 镜像。仓库根目录执行
+
+```sh
+local/edvabe/serve.sh check
+```
+
+脚本默认使用当前系统用户名、空密码和 `127.0.0.1:5432/postgres`，可用上文的三个数据库变量覆盖。只连接允许创建临时 schema 的测试库。已有 JAR 时直接复用，后端改动后请重新打包。首次运行需要下载 Go 和 Python 依赖。成功时输出 `PASS` 和三个不同的沙箱 ID。测试结束关闭本次服务并清理测试 schema 和容器，保留本地镜像和 Docker 内部网络以便重跑。
+
+默认复用本机 `dsh-agent-http:parallel-test`，也可通过 `DSH_IMAGE` 指向其他本地镜像。镜像需提供 Bun、`/usr/bin/envd`、`/app/src/main.ts http` 及依赖。若没有现成镜像，可用带 HTTP 入口的 dsh-agent 源码作为构建上下文，参考提交 `281bb71`，执行
+
+```sh
+go run github.com/contember/edvabe/cmd/edvabe@v0.4.5 build-image --template=base
+docker build -f local/edvabe/Dockerfile.agent -t orbit-dsh-agent:dev ../dsh-agent
+DSH_IMAGE=orbit-dsh-agent:dev local/edvabe/serve.sh check
+```
+
+联调使用真实的 Orbit、PostgreSQL、E2B Python SDK 2.68.1、Docker 容器和 dsh-agent HTTP/SSE。脚本在临时目录构建 Edvabe v0.4.5，限定控制端口为 `127.0.0.1:18984`，隔离镜像标签和实例发现标记。两个示例主题共用一份测试镜像，每个会话独占容器。模型在容器内固定应答，测试覆盖热复用、跨会话并行与历史隔离、取消时等待引擎结束、历史回传、回收和冷恢复。引擎使用只读预设，历史由本地适配器按消息重放。技能和 MCP 文件可以分发，联调不执行上传脚本、不接企业 MCP、不验证 AGS 工作负载身份或云端护栏。
+
+需要手动调试时，在一个终端运行 `local/edvabe/serve.sh`，另一个终端按下节手动启动流程准备独立目录、数据库和凭据，将 `python3 local/cloud.py &` 替换为以下命令。保持 Java 的 `local` 配置。切换模式时使用独立的测试数据，避免复用另一模式的会话绑定。
+
+```sh
+ORBIT_SANDBOX=edvabe uv run --no-project --with e2b==2.68.1 python local/cloud.py &
+```
 
 ### 本地联调
 
@@ -164,7 +190,7 @@ kill "$mock_pid"
 
 `GET /runs/{run_id}` 分开报告执行状态、交付状态与故障摘要 `issue`。收到引擎终态后先进入 SAVING，事件缺口记录为 EVENT_GAP，保存或提交失败时保留占用并重试。EXECUTION_UNKNOWN 表示继续核实原任务，禁止重新发起业务操作。检查通过、事件连续且快照已提交后再交付最终事件。
 
-### 本地实现边界
+### 默认 Mock 模式的实现边界
 
 - 两段 HTTP 与 SSE 使用真实网络。内部 SSE 约定用 Last-Event-ID 和 through 指定左开右闭的连续区间，引擎发送到 through 后关闭本次响应。Orbit 持续查询并续订，先确认首条启动事件，每批缺口从上次安全位置补读。该约定须与真实 dsh-agent 联调。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟操作、模拟用量和文件清单验证拒绝、取消与审计。沙箱不执行 Shell，不提供操作系统级隔离。工作负载证明、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
 - COS 使用私有目录模拟，文件按内容摘要保存，按清单增量读取历史与工作区。缺失的路径表示删除。最终清单校验后保留保存回执，重建只读 PostgreSQL 已提交的快照。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。归档包含事件和关联审计。输入拦截只保存请求级摘要，独立归档后保留检索索引。
@@ -190,4 +216,4 @@ kill "$mock_pid"
 | `admin`、`policy`、`audit` | 策略预览、观察、发布与回滚、输入拒绝和执行拦截的审计归档 |
 | `scenario` | 脱敏与历史、文件下载、换票声明错配、失联与回收、归档复查、人工结案 |
 
-本地管理接口只模拟 AGS 管理操作，路径和凭证不能用于腾讯云。国际站 AGS 的 E2B 兼容 SDK、真实镜像和进程、企业网络与工作负载证明等仍按[外部依赖验证](docs/architecture.md#外部依赖验证)逐项实测。
+本地管理接口通过 Mock 或 Edvabe 提供，路径和凭证不能用于腾讯云。国际站 AGS 的 E2B 兼容 SDK、真实镜像和进程、企业网络与工作负载证明等仍按[外部依赖验证](docs/architecture.md#外部依赖验证)逐项实测。
