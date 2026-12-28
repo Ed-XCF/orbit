@@ -188,7 +188,8 @@ class RunWorker implements Runnable {
                       : restore(session);
           var setup = transitions.setup(run, files);
           if (setup == null) return;
-          transitions.dispatchIntent(run, engine.prepare(run.sandboxId(), setup));
+          transitions.dispatchIntent(
+              run, engine.prepare(run.sandboxId(), setup), !setup.memory().isEmpty());
         } else {
           var prior = engine.query(command, run.internalCursor());
           if (prior.isPresent()) transitions.acknowledge(run, prior.get());

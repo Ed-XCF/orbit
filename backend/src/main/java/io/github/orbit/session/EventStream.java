@@ -23,7 +23,8 @@ class EventStream {
   private final ObjectMapper json;
   private final Optional<SnapshotStore> store;
 
-  record Archive(String runId, List<Event> events, List<RunRepository.AuditEntry> audits) {}
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+  record Archive(String runId, List<Event> events) {}
 
   private List<Event> history(String id, long cursor) {
     var online = runs.events(id, cursor);
@@ -41,7 +42,13 @@ class EventStream {
 
   record Event(String runId, long sequence, Run.Kind kind, String content) {}
 
-  record Item(long id, String kind, String text) {}
+  record CheckedDelivery(long policyVersion, long guardVersion, Run.Delivery decision) {}
+
+  record Item(
+      long id,
+      String kind,
+      String text,
+      @com.fasterxml.jackson.annotation.JsonIgnore CheckedDelivery delivery) {}
 
   record Page(long firstId, long lastId, boolean archived, boolean hasMore, List<Item> events) {}
 
@@ -55,12 +62,21 @@ class EventStream {
             user,
             events.stream().filter(event -> event.sequence() > start).limit(limit).toList());
     long end = events.isEmpty() ? 0 : events.getLast().sequence();
+    sessions.delivery(run, "HISTORY", "SUCCESS", delivery(items));
     return new Page(
         events.isEmpty() ? 0 : events.getFirst().sequence(),
         end,
         run.archiveId() != null,
         end > start + items.size(),
         items);
+  }
+
+  private CheckedDelivery delivery(List<Item> items) {
+    return items.stream()
+        .filter(i -> i.kind().equals(Run.Kind.MESSAGE_DELTA.wire()))
+        .map(i -> i.delivery())
+        .findFirst()
+        .orElse(null);
   }
 
   private List<Item> visible(Run run, String user, List<Event> events) {
@@ -70,6 +86,7 @@ class EventStream {
         .map(
             e -> {
               String text = e.content();
+              Run.Delivery decision = run.delivery();
               if (text != null) {
                 boolean interrupted =
                     e.kind() == Run.Kind.MESSAGE_DELTA
@@ -86,11 +103,24 @@ class EventStream {
                               : policy.blocked(text)
                                   ? Run.Rule.TOPIC
                                   : guards.reject(text) ? Run.Rule.CREDENTIAL : Run.Rule.ACCOUNT;
+                  decision =
+                      reason == Run.Rule.ACCOUNT ? Run.Delivery.REDACTED : Run.Delivery.BLOCKED;
                   sessions.reevaluated(run, policy, rules, reason);
-                }
+                } else sessions.reevaluated(run, policy, rules, null);
+                sessions.observeRecheck(
+                    run,
+                    policy,
+                    rules,
+                    policy.observesOutput(text),
+                    rules.observesOutput(text),
+                    decision);
                 text = safe;
               }
-              return new Item(e.sequence(), e.kind().wire(), text);
+              return new Item(
+                  e.sequence(),
+                  e.kind().wire(),
+                  text,
+                  new CheckedDelivery(policy.policyVersion(), rules.version(), decision));
             })
         .toList();
   }
@@ -117,8 +147,10 @@ class EventStream {
       if (!run.status().terminal()
           && batch.stream().anyMatch(e -> e.kind() == Run.Kind.MESSAGE_DELTA))
         run = sessions.find(id, false);
+      CheckedDelivery delivered = null;
       try {
         for (var event : visible(run, user, batch)) {
+          if (event.kind().equals(Run.Kind.MESSAGE_DELTA.wire())) delivered = event.delivery();
           String data = json.writeValueAsString(new Payload(id, event.text()));
           String frame =
               "id: " + event.id() + "\nevent: " + event.kind() + "\ndata: " + data + "\n\n";
@@ -128,8 +160,12 @@ class EventStream {
         if (batch.isEmpty() && !run.status().terminal())
           output.write(": waiting\n\n".getBytes(StandardCharsets.UTF_8));
         output.flush();
+        sessions.delivery(run, "SSE", "SUCCESS", delivered);
         if (run.status().terminal() && batch.size() < 64) return;
         if (batch.isEmpty()) Thread.sleep(250);
+      } catch (IOException failure) {
+        sessions.delivery(run, "SSE", "FAILED", delivered);
+        throw failure;
       } catch (ServiceException revoked) {
         return;
       } catch (InterruptedException interrupted) {

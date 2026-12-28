@@ -136,7 +136,12 @@ def execution(root):
             "模拟用量 STORAGE 32769",
         ):
             denied = run(text, "failed")
-            assert (root / "audit" / denied).is_file()
+            assert (
+                sql(
+                    f"select count(*) from orbit_audit where run_id='{denied}' and action='EXECUTION_CHECK' and outcome='DENIED' and source='SANDBOX'"
+                )
+                == "1"
+            )
         assert "worktree/report.txt" not in json.loads(
             (root / box / "files.json").read_text()
         )
@@ -155,20 +160,26 @@ def execution(root):
         activate(61, 62)
         observed = run("访问域名 search.example.com")
         rows = sql(
-            f"select policy_version,guard_version,action,rule from orbit_audit where action like 'EXECUTION%OBSERVED' and run_id='{observed}' order by policy_version"
+            f"select policy_version,guard_version,detail->>'expected',rule from orbit_audit where action='EXECUTION_CHECK' and outcome='OBSERVED' and run_id='{observed}' order by policy_version"
         )
         assert rows.splitlines() == [
-            "1|62|EXECUTION_DENY_OBSERVED|CONNECT",
-            "2|61|EXECUTION_STOP_OBSERVED|CONNECT",
+            "1|62|DENY|CONNECT",
+            "2|61|STOP|CONNECT",
         ], rows
         activate(61)
         publish(strict)
         stopped = run("访问域名 search.example.com", "cancelled")
         assert (
             sql(
-                f"select count(*) from orbit_audit where action='EXECUTION_STOPPED' and run_id='{stopped}'"
+                f"select count(*) from orbit_audit where action='EXECUTION_CHECK' and source='SANDBOX' and outcome='DENIED' and run_id='{stopped}'"
             )
             == "1"
+        )
+        assert (
+            sql(
+                f"select string_agg(action,',' order by audit_id) from orbit_audit where run_id='{stopped}' and (action='SANDBOX_STOP' or (action='EXECUTION_CHECK' and outcome='DENIED'))"
+            )
+            == "EXECUTION_CHECK,SANDBOX_STOP"
         )
         call(topic + "/active", {"version": 1, "enabled": True}, token=ADMIN)
         run("访问域名 search.example.com")
@@ -194,7 +205,7 @@ def execution(root):
 
         def denied_rule(task):
             return sql(
-                f"select rule from orbit_audit where action='EXECUTION_DENIED' and run_id='{task}'"
+                f"select rule from orbit_audit where action='EXECUTION_CHECK' and outcome='DENIED' and run_id='{task}'"
             )
 
         first = saved(run("写入文件 worktree/order.csv"))
@@ -227,13 +238,13 @@ def execution(root):
         activate(61, 62)
         snapshot = run("写入文件 worktree/second.csv")
         hits = sql(
-            f"select rule from orbit_audit where action='EXECUTION_STOP_OBSERVED' and run_id='{snapshot}' order by rule"
+            f"select rule from orbit_audit where action='EXECUTION_CHECK' and outcome='OBSERVED' and detail->>'expected'='STOP' and run_id='{snapshot}' order by rule"
         )
         assert hits.splitlines() == ["FILES", "WRITE"], hits
         tool = run("调用工具 invoice-mcp query")
         assert (
             sql(
-                f"select count(*) from orbit_audit where action like 'EXECUTION%OBSERVED' and rule='MCP' and run_id='{tool}'"
+                f"select count(*) from orbit_audit where action='EXECUTION_CHECK' and outcome='OBSERVED' and rule='MCP' and run_id='{tool}'"
             )
             == "2"
         )

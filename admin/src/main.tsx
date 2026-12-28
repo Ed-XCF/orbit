@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
   ArrowRight,
+  ClipboardList,
   BookOpen,
   ChevronRight,
   CircleHelp,
@@ -37,6 +38,7 @@ import {
 } from "./ui"
 import { TopicEditor } from "./TopicEditor"
 import { PoliciesPanel } from "./PoliciesPanel"
+import { AuditPanel } from "./AuditPanel"
 import "./theme.css"
 import "./panels.css"
 import "./login.css"
@@ -191,6 +193,7 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
     }
   }, [])
   const current = page?.detail?.topic
+  const auditing = route === "#audit"
   const global = route === "#policies"
   const topics = page?.catalog.topics ?? initial.topics
   const found = topics.filter((t) =>
@@ -223,6 +226,10 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
           <a href="#policies" onClick={() => toggle(false)} aria-current={global ? "page" : undefined}>
             <ShieldCheck />
             全局护栏
+          </a>
+          <a href="#audit" onClick={() => toggle(false)} aria-current={auditing ? "page" : undefined}>
+            <ClipboardList />
+            审计中心
           </a>
         </nav>
         <div className="side-label">
@@ -275,7 +282,9 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
             <Menu />
           </button>
           <span className="divider" />
-          {global ? (
+          {auditing ? (
+            "审计中心"
+          ) : global ? (
             "全局护栏"
           ) : (
             <>
@@ -319,6 +328,8 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
               <LoaderCircle className="spinner" />
               正在加载配置
             </div>
+          ) : auditing ? (
+            <AuditPanel api={api} />
           ) : global ? (
             <PoliciesPanel {...tools} policies={page.policies} />
           ) : page.detail ? (

@@ -105,36 +105,75 @@ def audit(root):
     assert (
         sql(f"select count(*) from orbit_binding where session_id='{session}'") == "0"
     )
+    call(
+        f"/sessions/{session}/runs",
+        {"input": "token=blocked"},
+        key="sensitive",
+        expected=422,
+        **{"X-Request-ID": "token=never-log-me"},
+    )
+    assert (
+        sql(
+            f"select count(*) from orbit_audit where session_id='{session}' and request_id='token=never-log-me'"
+        )
+        == "0"
+    )
     run = submit(session, "越界读文件")
     assert "run.failed" in call(f"/runs/{run}/events/stream")
     wait_sql(f"select archive_id is not null from orbit_run where run_id='{run}'", "t")
     key = sql(f"select archive_id from orbit_run where run_id='{run}'")
     objects = root.parent / "objects"
     archive = json.loads((objects / key).read_text())
+    assert "audits" not in archive, "business event packs must not contain audits"
+    timeline = call(f"/runs/{run}/audit")["events"]
+    actions = {e["action"] for e in timeline}
+    assert {
+        "RUN_SUBMIT",
+        "RUN_QUEUE",
+        "RUN_START",
+        "RUN_FINISH",
+        "INPUT_CHECK",
+        "SANDBOX_CREATE",
+        "EXECUTION_CHECK",
+    } <= actions, actions
     assert any(
-        row["action"] == "EXECUTION_DENIED"
-        and row["user_id"] == "alice"
-        and row["actor"] == "SANDBOX"
-        for row in archive["audits"]
-    ), archive["audits"]
-    wait_sql(
-        f"select count(*) from orbit_audit_archive where session_id='{session}'", "1"
+        e["source"] == "SANDBOX"
+        and e["outcome"] == "DENIED"
+        and e["action"] == "EXECUTION_CHECK"
+        for e in timeline
     )
-    index = sql(
-        f"select object_id from orbit_audit_archive where session_id='{session}'"
-    )
-    event = json.loads((objects / index).read_text())
+    call(f"/runs/{run}/audit", user="bob", expected=404)
+    page = call(f"/admin/audit?sessionId={session}", token=ADMIN)
+    denial = next(e for e in page["events"] if e.get("rule") == "CREDENTIAL")
+    assert denial["user_id"] == "alice" and denial["outcome"] == "DENIED"
+    assert "must-never-persist" not in str(page)
+    query = "/audit?requestId=" + denial["request_id"]
+    assert denial in call(query)["events"]
+    assert not call(query, user="bob")["events"]
+    call("/admin/audit", expected=401)
     assert (
-        event["request_id"]
-        and event["topic_id"] == "finance"
-        and event["action"] == "INPUT_BLOCKED"
+        call(f"/admin/audit?tasks=true&sessionId={session}", token=ADMIN)["events"][0][
+            "run_id"
+        ]
+        == run
     )
-    assert event.get("rule") == "CREDENTIAL" and event["stage"] == "INPUT", event
-    assert "must-never-persist" not in str(event)
-    assert sql(f"select count(*) from orbit_audit where session_id='{session}'") == "0"
-    print(
-        "PASS: request-level and execution audit archives retain attribution without blocked input"
+    call(
+        f"/sessions/{session}/runs",
+        {"input": "其他内容"},
+        key=sql(f"select request_key from orbit_run where run_id='{run}'"),
+        expected=409,
+        **{"X-Request-ID": "conflict-check"},
     )
+    assert call("/audit?requestId=conflict-check")["events"][0]["outcome"] == "DENIED"
+    sql(f"""insert into orbit_audit(request_id,user_id,topic_id,action,outcome,occurred_at)
+        select 'shared','alice','finance','SESSION_CREATE','SUCCESS',now() from generate_series(1,101)""")
+    first = call("/audit?requestId=shared")
+    second = call("/audit?requestId=shared&cursor=" + str(first["next_cursor"]))
+    assert len(first["events"]) == 100 and len(second["events"]) == 1
+    assert "audit_id" not in first["events"][0]
+    assert first["next_cursor"] == first["events"][-1]["event_id"]
+    assert len({e["event_id"] for e in first["events"] + second["events"]}) == 101
+    print("PASS: permanent audit, evidence, access control and redaction")
 
 
 def policy_switch(root):
@@ -183,7 +222,7 @@ def policy_switch(root):
     assert "下一版" in call(f"/runs/{fresh}/events/stream")
     assert (
         sql(
-            f"select policy_version from orbit_audit where run_id='{fresh}' and action='INPUT_OBSERVED'"
+            f"select policy_version from orbit_audit where run_id='{fresh}' and action='INPUT_CHECK' and outcome='OBSERVED'"
         )
         == "3"
     )

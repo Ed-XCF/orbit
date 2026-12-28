@@ -93,13 +93,25 @@ def administration():
     assert "**** 1234" in call(stream)
     assert (
         sql(
-            f"select count(*) from orbit_audit where run_id='{run}' and guard_version=3 and action like '%OBSERVED'"
+            f"select count(*) from orbit_audit where run_id='{run}' and guard_version=3 and action in ('INPUT_CHECK','OUTPUT_CHECK') and outcome='OBSERVED' and detail->>'expected'='DENY'"
         )
         == "2"
+    )
+    assert (
+        sql(
+            f"select count(*) from orbit_audit where run_id='{run}' and action='OUTPUT_RECHECK' and outcome='OBSERVED' and guard_version=3"
+        )
+        == "1"
     )
     call(policies + "/active", {"version": 3}, token=ADMIN)
     call(path, {"input": "全局禁止"}, key="deny", expected=422)
     assert "内容已拦截" in call(stream)
+    assert (
+        sql(
+            f"select guard_version,detail->>'delivery' from orbit_audit where run_id='{run}' and action='OUTPUT_DELIVER' order by audit_id desc limit 1"
+        )
+        == "3|BLOCKED"
+    )
     call("/runs/" + run + "/artifacts/report", expected=403)
     contracts = call("/sessions", {"topic_id": "contracts"}, expected=201)["session_id"]
     call(
@@ -230,9 +242,17 @@ def scenario(root, restart):
     assert first_box != box
     init = {"session_id": session, "agent_session_id": session, "mode": "RESUME"}
     for payload in (init, dict(init, sandbox_id=first_box)):
-        call(f"/boxes/{box}/sessions", payload, token=INTERNAL, base=CLOUD, expected=409)
+        call(
+            f"/boxes/{box}/sessions", payload, token=INTERNAL, base=CLOUD, expected=409
+        )
     claim.update(run_id=active, sandbox_id=box)
     assert call("/internal/verify", claim, token=IDENTITY)["allowed"]
+    assert any(
+        e["action"] == "TICKET_VERIFY"
+        and e["outcome"] == "ALLOWED"
+        and e["detail"]["audience"] == "invoice-mcp"
+        for e in call(f"/runs/{active}/audit")["events"]
+    )
     for field, value in {
         "user_id": "bob",
         "session_id": "none",
@@ -246,6 +266,14 @@ def scenario(root, restart):
             token=IDENTITY,
             expected=404 if field in ("session_id", "user_id") else 403,
         )
+    checks = call(f"/admin/audit?runId={active}&action=TICKET_VERIFY", token=ADMIN)[
+        "events"
+    ]
+    assert any(e["outcome"] == "DENIED" and e.get("user_id") is None for e in checks)
+    assert any(e["detail"]["phase"] == "REQUEST" for e in checks)
+    assert all(
+        e.get("user_id") == "alice" for e in call(f"/runs/{active}/audit")["events"]
+    )
     wait_sql(f"select count(*) from orbit_checkpoint where run_id='{active}'", "1")
     outage = Path(root, "cloud", "offline")
     outage.touch()
@@ -336,7 +364,12 @@ def scenario(root, restart):
     for operation in ("越界读文件", "读取工作负载凭据", "访问未授权网络"):
         denied = submit(other, operation)
         assert "run.failed" in call("/runs/" + denied + "/events/stream")
-        assert (cloud / "audit" / denied).exists()
+        assert (
+            sql(
+                f"select count(*) from orbit_audit where run_id='{denied}' and action='EXECUTION_CHECK' and outcome='DENIED' and source='SANDBOX'"
+            )
+            == "1"
+        )
     # Resolve an irrecoverable tail only after explicit termination confirmation.
     gap.touch()
     lost = submit(other, "模拟尾部事件丢失")
@@ -418,6 +451,7 @@ if __name__ == "__main__":
                 "003_guardrails.sql",
                 "004_admin.sql",
                 "006_execution.sql",
+                "007_audit.sql",
                 "local.sql",
             ):
                 sql(Path("sql", file).read_text())
@@ -475,6 +509,8 @@ if __name__ == "__main__":
             if only in (None, "cancel"):
                 cancellation_in_flight(cloud)
             if only == "browser":
+                sql("""insert into orbit_audit(request_id,user_id,topic_id,run_id,action,outcome,occurred_at)
+                    select 'page-'||n,'alice','finance','r_browser','OUTPUT_RECHECK','ALLOWED',now() from generate_series(1,101) n""")
                 subprocess.run(
                     ["node", "admin/test/browser.mjs"],
                     env=dict(os.environ, ORBIT_URL=BASE, ORBIT_ADMIN_TOKEN=ADMIN),

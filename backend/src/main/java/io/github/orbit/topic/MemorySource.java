@@ -8,7 +8,8 @@ public interface MemorySource {
     String runId();
   }
 
-  record Preference(String topicId, String userId, String text) {}
+  record Preference(
+      String topicId, String userId, String text, io.github.orbit.audit.AuditLog.Context context) {}
 
   Optional<Preference> extract(String runId);
 }

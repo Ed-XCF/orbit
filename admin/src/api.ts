@@ -43,6 +43,7 @@ export function apiFor(token: string, onExpired: () => void) {
   }
   const topic = (id: string) => "topics/" + encodeURIComponent(id)
   return {
+    audit: (query: URLSearchParams) => request<AuditPage>("audit?" + query),
     list: () => request<Catalog>("topics"),
     read: (id: string) => request<View>(topic(id)),
     release: (id: string, v: number) => request<Config>(topic(id) + "/releases/" + v),
@@ -75,3 +76,23 @@ export function apiFor(token: string, onExpired: () => void) {
   }
 }
 export type Api = ReturnType<typeof apiFor>
+
+export type AuditEvent = {
+  event_id: string
+  request_id: string
+  topic_id?: string
+  user_id?: string
+  run_id?: string
+  session_id?: string
+  sandbox_id?: string
+  source?: string
+  actor?: string
+  action: string
+  outcome: string
+  rule?: string
+  policy_version?: number
+  guard_version?: number
+  detail: Record<string, string | boolean | number>
+  occurred_at: string
+}
+export type AuditPage = { events: AuditEvent[]; next_cursor?: string }

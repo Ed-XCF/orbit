@@ -10,7 +10,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Slf4j
@@ -22,7 +21,10 @@ public class RequestTracingFilter extends OncePerRequestFilter {
       HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
     String upstream = request.getHeader(Constants.Headers.X_REQUEST_ID);
-    String requestId = StringUtils.hasText(upstream) ? upstream : UUID.randomUUID().toString();
+    String requestId =
+        upstream != null && upstream.matches("[a-zA-Z0-9_.:-]{1,128}")
+            ? upstream
+            : UUID.randomUUID().toString();
     MDC.put("requestId", requestId);
     response.setHeader(Constants.Headers.X_REQUEST_ID, requestId);
     long start = System.nanoTime();

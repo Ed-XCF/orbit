@@ -74,8 +74,23 @@ class ArtifactService {
   }
 
   Download download(String user, String id, String artifact) {
-    if (sessions.read(user, id).delivery() == Run.Delivery.BLOCKED)
-      throw new ServiceException(HttpStatus.FORBIDDEN);
+    var run = sessions.read(user, id);
+    try {
+      var result = authorizedDownload(user, id, artifact, run);
+      sessions.record(run, "ARTIFACT_DOWNLOAD", "SUCCESS", Map.of("artifact_id", artifact));
+      return result;
+    } catch (ServiceException failure) {
+      sessions.record(
+          run,
+          "ARTIFACT_DOWNLOAD",
+          failure.getStatus().is4xxClientError() ? "DENIED" : "FAILED",
+          Map.of());
+      throw failure;
+    }
+  }
+
+  private Download authorizedDownload(String user, String id, String artifact, Run run) {
+    if (run.delivery() == Run.Delivery.BLOCKED) throw new ServiceException(HttpStatus.FORBIDDEN);
     var file =
         checkFiles(user, id).stream()
             .filter(f -> artifact.equals(f.item().artifactId()))
@@ -129,6 +144,21 @@ class ArtifactService {
                   })
               .toList();
       changes.forEach(rule -> sessions.reevaluated(run, policy, rules, rule));
+      if (policy.observeVersion() != null || rules.observeVersion() != null) {
+        var observed = new java.util.HashSet<Run.Delivery>();
+        var global = new java.util.HashSet<Run.Delivery>();
+        for (int index = 0; index < entries.size(); index++) {
+          String path = entries.get(index).path();
+          String text = snapshot.files().getOrDefault(path, "");
+          var actual = visible.get(index).item().delivery();
+          if (policy.observesOutput(path) || policy.observesOutput(text)) observed.add(actual);
+          if (rules.observesOutput(path) || rules.observesOutput(text)) global.add(actual);
+        }
+        for (var actual : Run.Delivery.values())
+          if (observed.contains(actual) || global.contains(actual))
+            sessions.observeRecheck(
+                run, policy, rules, observed.contains(actual), global.contains(actual), actual);
+      }
       return visible;
     } catch (IOException e) {
       throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);

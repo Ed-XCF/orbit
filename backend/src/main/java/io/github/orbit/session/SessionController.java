@@ -3,6 +3,7 @@ package io.github.orbit.session;
 import io.github.orbit.Constants.Headers;
 import io.github.orbit.ServiceCredentials;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
+import io.github.orbit.audit.AuditLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -67,7 +68,13 @@ class SessionController {
       @PathVariable String session,
       @RequestHeader(Headers.IDEMPOTENCY_KEY) @NotBlank @Size(max = 128) String key,
       @Valid @RequestBody Instruction request) {
-    var result = service.submit(user, session, key, request.input());
+    SessionService.Admission result;
+    try {
+      result = service.submit(user, session, key, request.input());
+    } catch (ServiceException rejected) {
+      service.submissionFailed(user, session, rejected.getStatus());
+      throw rejected;
+    }
     if (result.rejected()) throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     return ResponseEntity.status(result.fresh() ? 202 : 200).body(result.view());
   }
@@ -80,6 +87,29 @@ class SessionController {
   @PostMapping("/runs/{run}/cancel")
   Run.View cancel(@RequestAttribute("actor") String user, @PathVariable String run) {
     return service.cancel(user, run);
+  }
+
+  private final AuditLog audit;
+
+  @GetMapping("/runs/{run}/audit")
+  ResponseEntity<AuditLog.Page> timeline(
+      @RequestAttribute("actor") String user,
+      @PathVariable String run,
+      @RequestParam(defaultValue = "") String cursor) {
+    service.read(user, run);
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(audit.forUser(user, run, null, cursor));
+  }
+
+  @GetMapping("/audit")
+  ResponseEntity<AuditLog.Page> requestAudit(
+      @RequestAttribute("actor") String user,
+      @RequestParam @NotBlank String requestId,
+      @RequestParam(defaultValue = "") String cursor) {
+    var page = audit.forUser(user, null, requestId, cursor);
+    service.requireTopics(page.events().stream().map(AuditLog.Event::topicId).distinct().toList());
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(page);
   }
 
   private final EventStream events;

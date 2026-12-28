@@ -40,7 +40,8 @@ class TopicCatalog {
 
   void save(String topic, Draft change) {
     change.configuration().selfCheck();
-    administration.save(topic, change, store(change.configuration()));
+    var before = change.revision() == null ? null : read(topic).configuration();
+    administration.save(topic, change, store(change.configuration()), before);
   }
 
   void publish(String topic, Publication publication) {

@@ -267,22 +267,6 @@ def execute(folder, run_id):
                 job["result"] = "FAILED"
                 if isinstance(error, Denied):
                     action = session["execution"]["violation_action"]
-                    audit = ROOT / "audit"
-                    audit.mkdir(exist_ok=True)
-                    write(
-                        audit / run_id,
-                        {
-                            "sandbox_id": folder.name,
-                            "session_id": session["session_id"],
-                            "run_id": run_id,
-                            "version": session["version"],
-                            "guard_version": session["guard_version"],
-                            "actor": "sandbox",
-                            "action": action,
-                            "operation": error.operation,
-                            "time": time.time(),
-                        },
-                    )
                     job.update(
                         denied=True, violation=error.operation, probes=execution.probes
                     )

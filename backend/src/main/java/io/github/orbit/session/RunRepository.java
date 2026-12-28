@@ -1,8 +1,6 @@
 package io.github.orbit.session;
 
-import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.sandbox.Engine;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jdbc.repository.query.Modifying;
@@ -44,72 +42,6 @@ interface RunRepository extends Repository<Run, String> {
       """)
   List<Run> cold(long age);
 
-  @Modifying
-  @Query(
-      """
-      insert into orbit_execution_observation(topic_id,version,rule,action)
-      values(:topic,:version,:rule,:action)
-      on conflict (topic_id,version,rule,action) do update set hits=orbit_execution_observation.hits+1
-      """)
-  void observed(String topic, long version, Run.Rule rule, ExecutionPolicy.Action action);
-
-  @Query(
-      """
-      select rule, action, hits from orbit_execution_observation
-      where version=:version and topic_id is not distinct from cast(:topic as text)
-      order by rule,action
-      """)
-  List<ExecutionAudit.Hit> observations(String topic, long version);
-
-  record AuditEntry(
-      Long auditId,
-      String sessionId,
-      String topicId,
-      String userId,
-      Run.Actor actor,
-      Run.Stage stage,
-      Run.Rule rule,
-      String runId,
-      String requestId,
-      long policyVersion,
-      Long guardVersion,
-      Run.Audit action,
-      Instant occurred) {}
-
-  String AUDITS =
-      """
-      select a.audit_id,a.session_id,s.topic_id,s.user_id,a.run_id,a.request_id,
-             a.policy_version,a.guard_version,a.action,a.rule,a.created_at as occurred,
-             split_part(a.action,'_',1) as stage,
-             case when a.action in ('EXECUTION_DENIED','EXECUTION_STOPPED') then 'SANDBOX' else 'ORBIT' end as actor
-      from orbit_audit a join orbit_session s on s.session_id=a.session_id
-      """;
-
-  @Query(
-      AUDITS
-          + " where a.run_id in (:ids) and a.action not like 'OUTPUT_RECHECK%' order by a.audit_id")
-  List<AuditEntry> audits(List<String> ids);
-
-  @Query(
-      AUDITS
-          + """
-           where (a.run_id is null or a.action like 'OUTPUT_RECHECK%') and a.created_at<now()-:age*interval '1 second'
-           order by a.audit_id limit 32
-          """)
-  List<AuditEntry> standalone(long age);
-
-  @Modifying
-  @Query(
-      """
-      with archived as (
-        delete from orbit_audit where audit_id=:id and (run_id is null or action like 'OUTPUT_RECHECK%')
-        returning audit_id,request_id,session_id,run_id,created_at
-      )
-      insert into orbit_audit_archive(audit_id,request_id,session_id,run_id,created_at,object_id)
-      select audit_id,request_id,session_id,run_id,created_at,:key from archived
-      """)
-  void archiveStandalone(long id, String key);
-
   @Query("select * from orbit_event where run_id in (:ids) order by sequence")
   List<EventStream.Event> archiveEvents(List<String> ids);
 
@@ -125,10 +57,6 @@ interface RunRepository extends Repository<Run, String> {
   @Modifying
   @Query("delete from orbit_event where run_id=:id")
   void evictEvents(String id);
-
-  @Modifying
-  @Query("delete from orbit_audit where run_id=:id and action not like 'OUTPUT_RECHECK%'")
-  void evictAudits(String id);
 
   @Modifying
   @Query(
@@ -179,21 +107,6 @@ interface RunRepository extends Repository<Run, String> {
       String input,
       long version,
       long guard);
-
-  @Modifying
-  @Query(
-      """
-      insert into orbit_audit(request_id,session_id,run_id,policy_version,guard_version,action,rule)
-      values(:request,:session,:run,:version,:guard,:action,:rule) on conflict do nothing
-      """)
-  void audit(
-      String request,
-      String session,
-      String run,
-      long version,
-      long guard,
-      Run.Audit action,
-      Run.Rule rule);
 
   @Modifying
   @Query(

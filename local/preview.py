@@ -102,6 +102,7 @@ def main():
             "003_guardrails.sql",
             "004_admin.sql",
             "006_execution.sql",
+            "007_audit.sql",
             "local.sql",
         ):
             support.sql(Path("sql", script).read_text())
@@ -112,7 +113,9 @@ def main():
         raise RuntimeError("Invalid preview schema")
     if not fresh:
         support.SCHEMA = schema
-        support.sql(Path("sql/006_execution.sql").read_text())
+        from migrate_audit import migrate
+
+        migrate(home / "objects")
     token = token_file.read_text().strip()
     env = dict(
         os.environ,

@@ -1,6 +1,10 @@
 """Exercise the customer backend through Orbit, including contextual tool calls."""
 
 import json
+import os
+from pathlib import Path
+
+from support import call
 from http.cookiejar import CookieJar
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
@@ -34,6 +38,27 @@ if __name__ == "__main__":
     assert fresh != sid and "订单号" in answer, answer
     _, answer = send("A1001", fresh)
     assert "杭州" in answer, answer
+    home = Path(
+        os.environ.get("ORBIT_PREVIEW_ROOT", Path.home() / ".orbit" / "preview")
+    )
+    events = call(
+        f"/admin/audit?sessionId={sid}",
+        base="http://127.0.0.1:18080",
+        token=(home / "admin-token").read_text().strip(),
+    )["events"]
+    assert any(
+        e["action"] == "TICKET_VERIFY"
+        and e["outcome"] == "ALLOWED"
+        and e["detail"].get("audience") == "kefu-mcp"
+        for e in events
+    )
+    assert any(
+        e["action"] == "EXECUTION_CHECK"
+        and e["source"] == "SANDBOX"
+        and e["detail"].get("phase") == "MCP"
+        for e in events
+    )
+    assert "A1001" not in str(events) and "杭州" not in str(events)
     print(
         "PASS: customer → Orbit kefu → MCP, order, shipping, refund and session isolation"
     )

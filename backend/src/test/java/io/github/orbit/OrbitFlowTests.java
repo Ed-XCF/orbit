@@ -112,7 +112,7 @@ class OrbitFlowTests {
       assertThat(
               db.sql(
                       "select guard_version from orbit_audit where session_id=? and"
-                          + " action='INPUT_OBSERVED'")
+                          + " action='INPUT_CHECK' and outcome='OBSERVED'")
                   .param(session)
                   .query(Long.class)
                   .single())
@@ -256,6 +256,7 @@ class OrbitFlowTests {
               "003_guardrails.sql",
               "004_admin.sql",
               "006_execution.sql",
+              "007_audit.sql",
               "simulation.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
@@ -450,7 +451,7 @@ class OrbitFlowTests {
                 .single())
         .isOne();
     assertThat(
-            db.sql("select request_id from orbit_audit where run_id=?")
+            db.sql("select request_id from orbit_audit where run_id=? and action='RUN_FINISH'")
                 .param(id)
                 .query(String.class)
                 .single())

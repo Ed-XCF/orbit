@@ -1,10 +1,12 @@
 package io.github.orbit.session;
 
 import io.github.orbit.ExecutionPolicy;
+import io.github.orbit.audit.AuditLog;
 import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.sandbox.Engine;
 import io.github.orbit.topic.TopicAccess;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiPredicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -13,29 +15,34 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 class ExecutionAudit {
   private final SessionService sessions;
-  private final RunRepository runs;
+  private final AuditLog audit;
   private final ExecutionPolicy.Codec policies;
 
-  record Hit(Run.Rule rule, ExecutionPolicy.Action action, long hits) {}
-
-  record Summary(List<Hit> hits) {}
+  record Summary(List<AuditLog.Hit> hits) {}
 
   Summary summary(String topicId, long version) {
-    return new Summary(runs.observations(topicId, version));
+    return new Summary(audit.hits(topicId, version));
+  }
+
+  boolean denialRecorded(Run run) {
+    return audit.hasExecutionDenial(run.runId());
   }
 
   void denial(Run run, Engine.Report report) {
-    sessions.audit(
-        run.sessionId(),
-        run.runId(),
-        run.policyVersion(),
-        run.guardVersion(),
-        report.result() == Engine.Result.CANCELLED
-            ? Run.Audit.EXECUTION_STOPPED
-            : Run.Audit.EXECUTION_DENIED,
+    var action =
+        report.result() == Engine.Result.RUNNING
+            ? "STOP_REQUESTED"
+            : report.result() == Engine.Result.CANCELLED ? "STOP" : "DENY";
+    var s = sessions.session(run.sessionId(), false);
+    audit.append(
+        sessions.context(s, run),
+        "AGENT",
+        "EXECUTION_CHECK",
+        "DENIED",
         report.violation() == null
             ? Run.Rule.ISOLATION
-            : Run.Rule.valueOf(report.violation().name()));
+            : Run.Rule.valueOf(report.violation().name()),
+        Map.of("mode", "ENFORCE", "actual", action, "scope", "EFFECTIVE"));
   }
 
   private record Candidate(
@@ -57,9 +64,23 @@ class ExecutionAudit {
       Guardrails.Rules global,
       List<ExecutionPolicy.Probe> probes) {
     if (probes.isEmpty()) return;
+    var c = sessions.context(sessions.session(run.sessionId(), false), run);
+    probes.stream()
+        .map(ExecutionPolicy.Probe::operation)
+        .distinct()
+        .forEach(
+            op ->
+                audit.append(
+                    c,
+                    "AGENT",
+                    "EXECUTION_CHECK",
+                    "ALLOWED",
+                    null,
+                    Map.of(
+                        "mode", "ENFORCE", "actual", "ALLOW", "phase", op, "scope", "EFFECTIVE")));
     if (topic.observeVersion() != null)
       record(
-          run,
+          c,
           probes,
           topicId,
           new Candidate(
@@ -70,7 +91,7 @@ class ExecutionAudit {
               (target, tool) -> global.allows(target) && topic.candidateAllows(target, tool)));
     if (global.observeVersion() != null)
       record(
-          run,
+          c,
           probes,
           null,
           new Candidate(
@@ -82,12 +103,11 @@ class ExecutionAudit {
   }
 
   private void record(
-      Run run, List<ExecutionPolicy.Probe> probes, String topicId, Candidate candidate) {
+      AuditLog.Context context,
+      List<ExecutionPolicy.Probe> probes,
+      String topicId,
+      Candidate candidate) {
     var action = candidate.policy().violationAction();
-    var audit =
-        action == ExecutionPolicy.Action.STOP
-            ? Run.Audit.EXECUTION_STOP_OBSERVED
-            : Run.Audit.EXECUTION_DENY_OBSERVED;
     probes.stream()
         .filter(candidate::rejects)
         .map(ExecutionPolicy.Probe::operation)
@@ -96,18 +116,24 @@ class ExecutionAudit {
         .forEach(
             operation -> {
               var rule = Run.Rule.valueOf(operation.name());
-              sessions.audit(
-                  run.sessionId(),
-                  run.runId(),
-                  candidate.topicVersion(),
-                  candidate.guardVersion(),
-                  audit,
-                  rule);
-              runs.observed(
-                  topicId,
-                  topicId == null ? candidate.guardVersion() : candidate.topicVersion(),
+              boolean global = topicId == null;
+              audit.append(
+                  context.versions(candidate.topicVersion(), candidate.guardVersion()),
+                  "ORBIT",
+                  "EXECUTION_CHECK",
+                  "OBSERVED",
                   rule,
-                  action);
+                  Map.of(
+                      "mode",
+                      "OBSERVE",
+                      "scope",
+                      global ? "GLOBAL" : "TOPIC",
+                      "candidate",
+                      global ? candidate.guardVersion() : candidate.topicVersion(),
+                      "expected",
+                      action,
+                      "actual",
+                      "ALLOW"));
             });
   }
 }

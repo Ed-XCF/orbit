@@ -32,7 +32,7 @@ public class MemoryHistory implements MemorySource {
     String text = run.inputText().replaceFirst("^记住：", "").strip();
     return current
         .filter(policy -> safe(policy, rules, text))
-        .map(policy -> new Preference(s.topicId(), s.userId(), text));
+        .map(policy -> new Preference(s.topicId(), s.userId(), text, sessions.context(s, run)));
   }
 
   String available(SessionService.Session session, Policy policy, Guardrails.Rules rules) {

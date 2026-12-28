@@ -51,6 +51,14 @@ python3 local/preview.py
 3. 在「测试执行护栏」分别测试读取和写入 `worktree/report.txt`。只读时允许读取，拒绝写入。选择「调用 MCP 服务」，填写目标和工具名可验证工具授权。样本测试不创建任务。发布后可通过业务接口发送 `读取文件 worktree/report.txt`、`写入文件 worktree/report.txt`、`访问域名 reports.example.com` 或 `模拟用量 CPU 3` 验证本地沙箱。用量类型还支持 `MEMORY`（MiB）、`PROCESSES`、`FILES` 和 `STORAGE`（字节）。
 4. 观察版本只记录命中，生效版本继续执行。在主题护栏或全局策略的「观察结果」中查看候选版本的规则、预期动作和累计任务数。同一任务每类规则只计一次，归档后仍保留统计。模拟违规操作被拒绝时，当前任务失败。选择「拒绝并停止任务」时，沙箱先冻结任务，Orbit 请求取消并核实结果。新版本收紧既有授权时，Orbit 停止对应的在途任务。真实 AGS 的网络、挂载和资源隔离仍需联调。
 
+### 查看审计
+
+控制台「审计中心」默认按任务显示最近的匹配事件，展开查看时间线。「事件视图」也包含配置变更、无任务的输入拒绝和身份核验。可按本地时间、主题、用户、请求、会话、任务、沙箱、执行方、动作和结果筛选。管理员令牌只能确认管理身份类别。
+
+企业后端沿用服务令牌和 `X-User-Id`。调用 `GET /runs/{runId}/audit` 查看自己的任务，或用响应头里的请求编号调用 `GET /audit?requestId=...` 查询拒绝记录。传入的 `X-Request-ID` 只接受 1–128 位英文字母、数字及 `_.:-`，其他值由 Orbit 生成 UUID 替换。编号只用于关联。每页最多 100 条，事件编号 `event_id` 是公开标识，使用 `next_cursor` 作为下次请求的 `cursor`。管理端 `GET /admin/audit` 按记录编号倒序，传 `tasks=true` 按任务分组。
+
+本地客服演示运行后执行 `python3 local/kefu_check.py`，再按主题 `kefu` 查看换票身份核验和模拟沙箱报告。核验通过不能证明票据已签发或 MCP 调用成功。没有沙箱报告时显示「未收到执行证据」。输出交付仅表示服务侧的处理结果。
+
 ## 后端
 
 后端位于 `backend/`，Maven 坐标为 `io.github.orbit:orbit`，根包为 `io.github.orbit`。
@@ -60,7 +68,8 @@ python3 local/preview.py
 | 模块 | 职责 |
 |---|---|
 | `topic` | 主题、资源版本、用户记忆 |
-| `session` | 会话、Run、幂等受理、绑定记录、事件交付与同事务审计 |
+| `session` | 会话、Run、幂等受理、绑定记录、事件交付 |
+| `audit` | 统一审计、权限范围查询、观察命中统计 |
 | `sandbox` | AGS 实例操作、引擎通信、文件快照与恢复 |
 | `guardrail` | 全局规则、输入输出检查与执行约束 |
 
@@ -150,7 +159,7 @@ python3 local/check.py
 需要保留环境时，在空库按顺序执行以下命令。先确保 psql 与 JDBC 指向同一数据库。
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/006_execution.sql -f sql/local.sql
+psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/006_execution.sql -f sql/007_audit.sql -f sql/local.sql
 export SPRING_PROFILES_ACTIVE=local SERVER_ADDRESS=127.0.0.1
 export ORBIT_OBJECT_ROOT="$(mktemp -d)" ORBIT_MOCK_ROOT="$(mktemp -d)"
 export ORBIT_SERVICE_TOKEN="$(openssl rand -hex 32)"
@@ -165,11 +174,13 @@ java -jar backend/target/orbit-0.0.1-SNAPSHOT.jar
 kill "$mock_pid"
 ```
 
-重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境顺序执行 002、003、004、006 和 local。已有 003 及业务数据的环境先执行一次 `sql/004_admin.sql`。Spring Modulith 自动管理本地事件日志表。请勿在已有模拟数据的库混用两套种子脚本。
+重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境顺序执行 002、003、004、006、007 和 local。已有 003 及业务数据的环境先执行一次 `sql/004_admin.sql`。Spring Modulith 自动管理本地事件日志表。请勿在已有模拟数据的库混用两套种子脚本。
 
 旧库升级前，先确认业务系统已接管用户访问控制。停止旧实例，备份原有授权表，在对应的 Orbit schema 执行 [升级脚本](sql/005_business_users.sql) 清理旧表。新建库无需执行该脚本。主题、草稿、会话、任务和记忆不受影响。
 
-已有管理控制台的库须执行 [执行护栏升级脚本](sql/006_execution.sql)。`local/preview.py` 会自动补齐版本表的执行策略字段及观察汇总表。旧主题沿用全局策略，旧全局版本默认禁止额外出站，工作目录可读写，最多 2 核、2048 MiB、128 个进程、999 个工作文件，违规时拒绝操作。原有并发与存储上限保留。
+已有管理控制台的库请先停写并备份数据库及对象目录，配置上述数据库环境变量，在仓库根目录执行 `python3 local/migrate_audit.py public "$ORBIT_OBJECT_ROOT"`，将 public 换成实际 schema。预览服务重启时自动执行同一升级。脚本补齐 006，校验独立审计对象和旧事件包的 SHA-256、编号与归属，再事务执行 [007](sql/007_audit.sql)。对象缺失或不匹配时先恢复原对象再重试。旧对象保留供事件回放，已升级库无需重跑 006。可用 `python3 local/audit_migration_check.py` 在临时 schema 验证升级。
+
+旧主题沿用全局策略，旧全局版本默认禁止额外出站，工作目录可读写，最多 2 核、2048 MiB、128 个进程、999 个工作文件，违规时拒绝操作。原有并发与存储上限保留。
 
 企业后端携带 `Authorization: Bearer <ORBIT_SERVICE_TOKEN>`，将当前登录用户的稳定编号写入 `X-User-Id`，覆盖终端传入的同名头。下面以 `alice` 为例，也可使用新的用户编号。Orbit 校验服务凭证和主题状态，按用户隔离会话、文件和记忆。
 
@@ -203,7 +214,7 @@ kill "$mock_pid"
 ### 默认 Mock 模式的实现边界
 
 - 两段 HTTP 与 SSE 使用真实网络。内部 SSE 约定用 Last-Event-ID 和 through 指定左开右闭的连续区间，引擎发送到 through 后关闭本次响应。Orbit 持续查询并续订，先确认首条启动事件，每批缺口从上次安全位置补读。该约定须与真实 dsh-agent 联调。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟操作、模拟用量和文件清单验证拒绝、取消与审计。沙箱不执行 Shell，不提供操作系统级隔离。沙箱与 Run 联合核验、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
-- COS 使用私有目录模拟，文件按内容摘要保存，按清单增量读取历史与工作区。缺失的路径表示删除。最终清单校验后保留保存回执，重建只读 PostgreSQL 已提交的快照。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。归档包含事件和关联审计。输入拦截只保存请求级摘要，独立归档后保留检索索引。
+- COS 使用私有目录模拟，文件按内容摘要保存，按清单增量读取历史与工作区。缺失的路径表示删除。最终清单校验后保留保存回执，重建只读 PostgreSQL 已提交的快照。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。业务事件包仅包含事件。审计永久保存在 PostgreSQL。
 - 管理控制台发布时在同一事务登记版本并切换指针，原有单资源接口仍可分开登记和切换。主题规则支持字面匹配与观察模式，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述。完成事件只传 Run 编号，异步提取后按主题和用户独立发布。热复用沿用已加载版本，下次创建沙箱时按最新策略重新过滤。
 - 失联保留绑定并停止换票。对无法恢复的 UNKNOWN 实例，管理员必须先独立确认旧沙箱已终止并核实业务结果，再调用数据库过程 `resolve_lost_run(run_id, sandbox_id, 首个缺失序号或 NULL, 终止证据, 业务结果)`。该过程保留原记录和上次快照，发布失败事件。
 
@@ -223,7 +234,7 @@ kill "$mock_pid"
 | `console` | 管理鉴权、草稿与冲突保护、发布、资源分发、目标交集、文件恢复和回滚 |
 | `execution` | 沙箱授权交集、文件权限、用量上限、候选观察、违规停止、回滚和运行中收紧 |
 | `browser` | 从管理页面创建主题、上传目录、在 MCP 服务内配置换票程序、测试执行护栏、发布及回滚 |
-| `admin`、`policy`、`audit` | 策略预览、观察、发布与回滚、输入拒绝和执行拦截的审计归档 |
+| `admin`、`policy`、`audit` | 策略预览、观察、发布与回滚、输入拒绝和执行拦截的审计查询 |
 | `scenario` | 脱敏与历史、文件下载、换票声明错配、失联与回收、归档复查、人工结案 |
 
 本地管理接口通过 Mock 或 Edvabe 提供，路径和凭证不能用于腾讯云。国际站 AGS 的 E2B 兼容 SDK、真实镜像和进程、企业网络与沙箱与 Run 联合核验等仍按[外部依赖验证](docs/architecture.md#外部依赖验证)逐项实测。

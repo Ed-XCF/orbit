@@ -102,6 +102,9 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(CATALOG + " and t.topic_id=:topic")
   Optional<TopicCatalog.Summary> summary(String topic);
 
+  @Query(CATALOG + " and t.topic_id=:topic for update of t")
+  Optional<TopicCatalog.Summary> lockSummary(String topic);
+
   @Query("select draft_id from orbit_topic where topic_id=:topic and revision=:revision")
   Optional<String> draft(String topic, long revision);
 
@@ -133,6 +136,14 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       where t.topic_id=:topic and t.enabled and (t.engine='SIMULATOR' or r.version is not null)
       """;
 
+  @Query(
+      """
+      select count(*) from orbit_topic t
+      left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.observe
+      where t.topic_id in (:ids) and t.enabled and (t.engine='SIMULATOR' or r.version is not null)
+      """)
+  int available(List<String> ids);
+
   @Query(ACCESS)
   Optional<TopicAccess.Policy> read(String topic);
 
@@ -163,5 +174,5 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       select :topic,:user,:run,:text from pg_advisory_xact_lock(hashtext(:topic),hashtext(:user))
       on conflict (source_run) do nothing
       """)
-  void publish(String topic, String user, String run, String text);
+  int publish(String topic, String user, String run, String text);
 }

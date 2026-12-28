@@ -10,7 +10,7 @@ class ModuleStructureTests {
   void moduleBoundariesAreClean() {
     var modules = ApplicationModules.of(OrbitApplication.class);
     assertThat(modules.stream().map(module -> module.getIdentifier().toString()))
-        .containsExactlyInAnyOrder("topic", "session", "sandbox", "guardrail");
+        .containsExactlyInAnyOrder("topic", "session", "sandbox", "guardrail", "audit");
     modules.verify();
   }
 }

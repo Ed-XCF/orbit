@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 class PolicyService {
+  private final io.github.orbit.audit.AuditLog audit;
   private final RuleRepository rules;
   private final Guardrails guards;
   private final ExecutionPolicy.Codec policies;
@@ -77,6 +78,7 @@ class PolicyService {
 
   @Transactional(rollbackFor = Exception.class)
   public void create(Draft draft) {
+    audit.configuration(null, draft.version(), "GUARD_UPDATE", Map.of("phase", "CREATE"));
     if (rules.add(
             draft.version(),
             draft.denyInput(),
@@ -129,6 +131,13 @@ class PolicyService {
   @Transactional(rollbackFor = Exception.class)
   public void activate(Selection selection) {
     selection.selfCheck();
+    audit.configuration(
+        null,
+        selection.version(),
+        "GUARD_UPDATE",
+        selection.observeVersion() == null
+            ? Map.of("phase", "ACTIVATE")
+            : Map.of("phase", "ACTIVATE", "observe_version", selection.observeVersion()));
     if (rules.activate(
             selection.version(),
             selection.observeVersion(),

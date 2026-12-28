@@ -177,6 +177,22 @@ try {
   await submit("启用策略")
   await page.getByRole("link", { name: "采购管理" }).click()
   await text("采购核验")
+  await page.getByRole("link", { name: "审计中心" }).click()
+  await page.locator("summary").filter({ hasText: "r_browser" }).click()
+  await click("加载更早事件")
+  await text("未收到执行证据")
+  const requests = await page.locator(".audit-timeline dd").allTextContents()
+  assert.deepEqual(
+    requests.filter((t) => t.startsWith("page-")),
+    Array.from({ length: 101 }, (_, i) => "page-" + (i + 1)),
+  )
+  await click("事件视图")
+  await input("主题 ID").fill("buying")
+  await click("查询")
+  await page.locator("summary").getByText("发布主题", { exact: true }).first().waitFor()
+  await page.locator("summary").getByText("修改 Skill", { exact: true }).first().waitFor()
+  await page.locator("summary").getByText("修改 MCP 服务", { exact: true }).first().waitFor()
+  await page.locator("summary").getByText("修改换票程序", { exact: true }).first().waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),

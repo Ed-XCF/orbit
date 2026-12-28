@@ -81,33 +81,6 @@ record Run(
     LEGACY
   }
 
-  enum Actor {
-    SANDBOX,
-    ORBIT
-  }
-
-  enum Stage {
-    INPUT,
-    EXECUTION,
-    OUTPUT,
-    TICKET
-  }
-
-  enum Audit {
-    OUTPUT_RECHECK_BLOCKED,
-    OUTPUT_RECHECK_REDACTED,
-    TICKET_ALLOWED,
-    EXECUTION_DENIED,
-    EXECUTION_STOPPED,
-    EXECUTION_DENY_OBSERVED,
-    EXECUTION_STOP_OBSERVED,
-    INPUT_OBSERVED,
-    OUTPUT_OBSERVED,
-    INPUT_BLOCKED,
-    OUTPUT_REDACTED,
-    OUTPUT_BLOCKED
-  }
-
   enum Kind {
     RUN_STARTED,
     MESSAGE_DELTA,

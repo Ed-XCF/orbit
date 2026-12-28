@@ -32,16 +32,31 @@ class RunTransitions {
   @Transactional(rollbackFor = Exception.class)
   public void checkpoint(Run run, String key) {
     var s = sessions.session(run.sessionId(), true);
-    if (run.matches(s) && sessions.find(run.runId(), true).equals(run))
+    if (run.matches(s) && sessions.find(run.runId(), true).equals(run)) {
       runs.checkpoint(run.runId(), key);
+      sessions.record(run, "SNAPSHOT_SAVE", "SUCCESS", Map.of("phase", "CHECKPOINT"));
+    }
   }
 
   private final ExecutionAccess execution;
   private final ExecutionAudit executionAudit;
+  private final io.github.orbit.audit.AuditLog audit;
+
+  private void revoked(Run run) {
+    sessions.check(
+        run,
+        run.policyVersion(),
+        run.guardVersion(),
+        "EXECUTION_CHECK",
+        "DENIED",
+        Run.Rule.ACCESS,
+        Map.of("phase", "REVALIDATE", "mode", "ENFORCE"));
+  }
 
   private ExecutionAccess.Decision permitted(SessionService.Session session, Run run) {
     var result = execution.evaluate(session, run, true);
     if (result.isPresent()) return result.get();
+    revoked(run);
     runs.transition(run.runId(), Run.Status.FAILED, Run.Delivery.NONE);
     sessions.event(run.runId(), 1, Run.Kind.RUN_FAILED, null);
     return null;
@@ -54,6 +69,7 @@ class RunTransitions {
         || !run.matches(session)
         || !sessions.find(run.runId(), true).equals(run)) return false;
     if (execution.evaluate(session, run, true).isPresent()) return true;
+    revoked(run);
     runs.transition(run.runId(), Run.Status.CANCELLING, Run.Delivery.PENDING);
     return false;
   }
@@ -92,8 +108,11 @@ class RunTransitions {
     if (run.status() != Run.Status.QUEUED && !run.matches(s)
         || !sessions.find(run.runId(), true).equals(run)) return;
     if (run.issue() == Run.Issue.EXECUTION_UNKNOWN) return;
-    if (issue != run.issue() || !Objects.equals(missing, run.missingFrom()))
+    if (issue != run.issue() || !Objects.equals(missing, run.missingFrom())) {
       runs.problem(run.runId(), issue, missing);
+      sessions.record(
+          run, "RUN_RECOVER", "UNKNOWN", Map.of("reason", issue, "phase", run.status()));
+    }
     if (run.sandboxId() != null
         && (issue == Run.Issue.SANDBOX_UNAVAILABLE
             || issue == Run.Issue.EXECUTION_UNKNOWN
@@ -101,7 +120,10 @@ class RunTransitions {
   }
 
   private void recovered(Run run) {
-    if (run.issue() != null) runs.recovered(run.runId());
+    if (run.issue() != null) {
+      runs.recovered(run.runId());
+      sessions.record(run, "RUN_RECOVER", "SUCCESS", Map.of("reason", run.issue()));
+    }
   }
 
   @Transactional(rollbackFor = Exception.class)
@@ -131,13 +153,14 @@ class RunTransitions {
   }
 
   @Transactional(rollbackFor = Exception.class)
-  public void dispatchIntent(Run run, boolean ready) {
+  public void dispatchIntent(Run run, boolean ready, boolean loadedMemory) {
     var session = sessions.session(run.sessionId(), true);
     if (!sessions.find(run.runId(), true).equals(run)
         || session.blockedReason() != null
         || !run.sandboxId().equals(session.sandboxId())) return;
     if (permitted(session, run) == null) return;
     if (!ready) {
+      sessions.record(run, "SANDBOX_INIT", "FAILED", Map.of());
       bindings.block(session.sessionId());
       bindings.releasing(run.sandboxId());
       runs.transition(run.runId(), Run.Status.FAILED, Run.Delivery.NONE);
@@ -146,6 +169,19 @@ class RunTransitions {
     }
     recovered(run);
     bindings.ready(run.sandboxId());
+    if (session.agentSessionId() != null)
+      sessions.record(run, "SANDBOX_REUSE", "SUCCESS", Map.of());
+    else {
+      sessions.record(run, "SANDBOX_CREATE", "SUCCESS", Map.of());
+      if (session.snapshotId() != null) {
+        sessions.record(run, "SNAPSHOT_RESTORE", "SUCCESS", Map.of());
+        sessions.record(run, "SANDBOX_RESUME", "SUCCESS", Map.of());
+        sessions.record(run, "SESSION_RESUME", "SUCCESS", Map.of());
+      }
+      sessions.record(run, "SANDBOX_INIT", "SUCCESS", Map.of());
+      if (loadedMemory)
+        sessions.record(run, "MEMORY_LOAD", "SUCCESS", Map.of("version", session.memoryVersion()));
+    }
     bindings.initialized(run.sandboxId());
     runs.markDispatched(run.runId());
   }
@@ -156,8 +192,9 @@ class RunTransitions {
     if (!run.matches(session) || !sessions.find(run.runId(), true).equals(run)) return;
     recovered(run);
     bindings.ready(run.sandboxId());
-    if (report.result() != Engine.Result.RUNNING && report.denied())
-      executionAudit.denial(run, report);
+    if (report.denied() && !executionAudit.denialRecorded(run)) executionAudit.denial(run, report);
+    if (run.status() == Run.Status.CANCELLING && report.result() == Engine.Result.CANCELLED)
+      sessions.record(run, "SANDBOX_STOP", "SUCCESS", Map.of("phase", "RUN"));
     if (!report.started() && report.result() == Engine.Result.CANCELLED) {
       runs.transition(run.runId(), Run.Status.CANCELLED, Run.Delivery.NONE);
       sessions.event(run.runId(), 1, Run.Kind.RUN_CANCELLED, null);
@@ -168,6 +205,12 @@ class RunTransitions {
     if (report.result() == Engine.Result.RUNNING) {
       if (run.status() != Run.Status.CANCELLING
           && (report.denied() || execution.evaluate(session, run, true).isEmpty())) {
+        if (!report.denied()) revoked(run);
+        sessions.record(
+            run,
+            "RUN_CANCEL",
+            "SUCCESS",
+            Map.of("reason", report.denied() ? "VIOLATION" : "ACCESS"));
         runs.transition(run.runId(), Run.Status.CANCELLING, Run.Delivery.PENDING);
       } else if (run.status() == Run.Status.PREPARING) {
         runs.progress(run.runId(), report.lastEventId());
@@ -235,44 +278,59 @@ class RunTransitions {
         current ->
             executionAudit.observe(
                 run, session.topicId(), current, rules, upload.snapshot().probes()));
-    if (review.observedTopic())
-      sessions.audit(
-          session.sessionId(),
-          run.runId(),
-          policy.orElseThrow().observeVersion(),
+    if (review.observedTopic()) {
+      long candidate = policy.orElseThrow().observeVersion();
+      sessions.check(
+          run,
+          candidate,
           rules.version(),
-          Run.Audit.OUTPUT_OBSERVED,
-          Run.Rule.TOPIC);
+          "OUTPUT_CHECK",
+          "OBSERVED",
+          Run.Rule.TOPIC,
+          SessionService.observation("TOPIC", candidate, review.delivery()));
+    }
     if (review.observedGlobal())
-      sessions.audit(
-          session.sessionId(),
-          run.runId(),
+      sessions.check(
+          run,
           version,
           rules.observeVersion(),
-          Run.Audit.OUTPUT_OBSERVED,
-          Run.Rule.GLOBAL);
+          "OUTPUT_CHECK",
+          "OBSERVED",
+          Run.Rule.GLOBAL,
+          SessionService.observation("GLOBAL", rules.observeVersion(), review.delivery()));
     int next = runs.cursor(run.runId()) + 1;
     if (review.delivery() != Run.Delivery.NONE) {
       sessions.event(run.runId(), next++, Run.Kind.MESSAGE_DELTA, review.visible());
-      if (review.delivery() == Run.Delivery.BLOCKED)
-        sessions.audit(
-            session.sessionId(),
-            run.runId(),
-            version,
-            rules.version(),
-            Run.Audit.OUTPUT_BLOCKED,
-            review.reason());
-      if (review.delivery() == Run.Delivery.REDACTED)
-        sessions.audit(
-            session.sessionId(),
-            run.runId(),
-            version,
-            rules.version(),
-            Run.Audit.OUTPUT_REDACTED,
-            Run.Rule.ACCOUNT);
+      String result =
+          switch (review.delivery()) {
+            case BLOCKED -> "DENIED";
+            case REDACTED -> "REDACTED";
+            default -> "ALLOWED";
+          };
+      sessions.check(
+          run,
+          version,
+          rules.version(),
+          "OUTPUT_CHECK",
+          result,
+          review.delivery() == Run.Delivery.REDACTED ? Run.Rule.ACCOUNT : review.reason(),
+          Map.of("mode", "ENFORCE"));
     }
     bindings.ready(run.sandboxId());
-    if (review.metadata() != null) runs.register(run.runId(), review.metadata());
+    if (review.metadata() != null) {
+      runs.register(run.runId(), review.metadata());
+      var c = sessions.context(session, run).versions(version, rules.version());
+      for (var entry : runs.artifacts(run.runId()))
+        audit.append(
+            c,
+            "ORBIT",
+            "ARTIFACT_CREATE",
+            "SUCCESS",
+            null,
+            Map.of("artifact_id", entry.artifactId(), "delivery", entry.delivery()));
+    }
+    sessions.record(run, "SNAPSHOT_SAVE", "SUCCESS", Map.of("phase", "FINAL"));
+    if (run.issue() != null) recovered(run);
     bindings.commitSnapshot(run.sessionId(), upload.key());
     runs.finish(run.runId(), review.delivery(), upload.snapshot().lastEventId(), upload.key());
     sessions.event(run.runId(), next, run.finalEvent(), null);

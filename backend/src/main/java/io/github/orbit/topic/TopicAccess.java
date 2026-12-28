@@ -105,6 +105,11 @@ public class TopicAccess {
     return topics.memory(topic, user, version);
   }
 
+  public void requireAll(List<String> ids) {
+    if (!ids.isEmpty() && topics.available(ids) != ids.size())
+      throw new ServiceException(HttpStatus.FORBIDDEN);
+  }
+
   public Policy require(String topic, boolean lock) {
     return lookup(topic, lock).orElseThrow(() -> new ServiceException(HttpStatus.FORBIDDEN));
   }
