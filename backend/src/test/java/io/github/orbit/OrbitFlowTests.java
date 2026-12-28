@@ -1,9 +1,11 @@
 package io.github.orbit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import io.github.orbit.sandbox.Engine;
 import io.github.orbit.sandbox.SimulationClock;
+import io.github.orbit.topic.TopicAccess;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -34,6 +36,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 @EnabledIfEnvironmentVariable(named = "ORBIT_INTEGRATION", matches = "true")
@@ -63,6 +66,42 @@ class OrbitFlowTests {
     if (cursor != null) request.header("Last-Event-ID", cursor);
     if (body != null) request.POST(HttpRequest.BodyPublishers.ofString(body));
     return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  @Test
+  void authorizationWaitingForSwitchReadsCommittedRelease(
+      @Autowired TopicAccess topics, @Autowired JdbcClient db, @Autowired TransactionTemplate tx)
+      throws Exception {
+    db.sql("insert into orbit_topic(topic_id,engine) values('switching','DSH_AGENT')").update();
+    db.sql(
+            "insert into orbit_release(topic_id,version,image,skills,audience) values"
+                + " ('switching',1,'image','before',''), ('switching',2,'image','after','')")
+        .update();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+        var writer = connect();
+        var statement = writer.createStatement()) {
+      writer.setSchema(schema);
+      writer.setAutoCommit(false);
+      statement.executeUpdate("update orbit_topic set policy_version=2 where topic_id='switching'");
+      var reader = pool.submit(() -> tx.execute(status -> topics.lookup("switching", true)));
+      await()
+          .atMost(Duration.ofSeconds(5))
+          .until(
+              () -> {
+                try (var rows =
+                    statement.executeQuery(
+                        "select exists(select 1 from pg_locks where not granted and"
+                            + " pg_backend_pid()=any(pg_blocking_pids(pid)))")) {
+                  return rows.next() && rows.getBoolean(1);
+                }
+              });
+      writer.commit();
+      var result = reader.get();
+      assertThat(result).isPresent();
+      var policy = result.orElseThrow();
+      assertThat(policy.policyVersion()).isEqualTo(2);
+      assertThat(policy.skills()).isEqualTo("after");
+    }
   }
 
   @Test

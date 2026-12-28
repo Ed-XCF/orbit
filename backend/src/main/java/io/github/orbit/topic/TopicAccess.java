@@ -89,6 +89,6 @@ public class TopicAccess {
   }
 
   public Optional<Policy> lookup(String topic, boolean lock) {
-    return lock ? topics.lock(topic) : topics.read(topic);
+    return lock ? topics.lockId(topic).flatMap(topics::read) : topics.read(topic);
   }
 }

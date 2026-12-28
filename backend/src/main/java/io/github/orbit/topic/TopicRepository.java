@@ -139,8 +139,10 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(ACCESS)
   Optional<TopicAccess.Policy> read(String topic);
 
-  @Query(ACCESS + " for share of t")
-  Optional<TopicAccess.Policy> lock(String topic);
+  // A locking join can lose the row when a concurrent switch changes the join key.
+  // Lock the topic first so the next statement sees the committed release.
+  @Query("select topic_id from orbit_topic where topic_id=:topic for share")
+  Optional<String> lockId(String topic);
 
   @Query(
       "select coalesce(max(version),0) from orbit_memory where topic_id=:topic and user_id=:user")
