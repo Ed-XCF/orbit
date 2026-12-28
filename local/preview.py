@@ -1,5 +1,6 @@
 """Start an isolated, persistent local console with simulated enterprise services."""
 
+import argparse
 import os
 import re
 import secrets
@@ -77,6 +78,11 @@ def seed(token):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--kefu", action="store_true")
+    demo = parser.parse_args().kefu
+    if demo and os.environ.get("ORBIT_SANDBOX", "mock") != "mock":
+        parser.error("--kefu uses the local mock engine")
     os.umask(0o077)
     home = Path(
         os.environ.get("ORBIT_PREVIEW_ROOT", Path.home() / ".orbit" / "preview")
@@ -115,6 +121,7 @@ def main():
         SERVER_PORT="18080",
         SPRING_DATASOURCE_HIKARI_SCHEMA=schema,
         ORBIT_DATABASE_URL=os.environ["ORBIT_DATABASE_URL"],
+        ORBIT_KEFU="1" if demo else "0",
         ORBIT_MOCK_PORT="18082",
         ORBIT_MOCK_ROOT=str(home / "cloud"),
         ORBIT_OBJECT_ROOT=str(home / "objects"),
@@ -141,7 +148,13 @@ def main():
         if fresh:
             seed(token)
         print(f"Orbit  {ORBIT}/admin/\n管理员令牌文件  {token_file}", flush=True)
-        processes[-1].wait()
+        if demo:
+            import kefu
+
+            kefu.configure(ORBIT, token)
+            kefu.serve(ORBIT)
+        else:
+            processes[-1].wait()
     except KeyboardInterrupt:
         pass
     finally:

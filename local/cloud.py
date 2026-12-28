@@ -39,6 +39,10 @@ if (
 ):
     raise ValueError("Provide independent mock credentials")
 lock = threading.RLock()
+customer_demo = os.environ.get("ORBIT_KEFU") == "1"
+if customer_demo:
+    import kefu_mcp
+
 mode = os.environ.get("ORBIT_SANDBOX", "mock")
 if mode == "edvabe":
     import edvabe
@@ -187,6 +191,31 @@ def execute(folder, run_id):
             if not path.exists() or read(path)["result"] != "RUNNING":
                 return
             time.sleep(0.05)
+        if customer_demo and session["topic_id"] == "kefu":
+            prompt = read(path)["input"]
+            files = read(folder / "files.json")
+            history = json.loads(files["history/messages.json"])
+            reply = kefu_mcp.answer(
+                prompt,
+                history,
+                execution,
+                lambda: exchange(
+                    folder.name, dict(session, audience=kefu_mcp.AUDIENCE), run_id
+                ),
+            )
+            with lock:
+                job = read(path)
+                if job["result"] != "RUNNING":
+                    return
+                history.append({"input": prompt, "output": reply})
+                files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
+                execution.usage("STORAGE", total_bytes(files))
+                write(folder / "files.json", files)
+                job.update(
+                    result="COMPLETED", fragments=[reply], probes=execution.probes
+                )
+                write(path, job)
+            return
         audience = execution.authorize(read(path)["input"])
         if mode == "edvabe":
             try:
@@ -559,6 +588,8 @@ lost = {
     for p in ROOT.glob("box_*/r_*.json")
     if read(p)["result"] == "RUNNING"
 }
+if customer_demo:
+    kefu_mcp.start()
 ThreadingHTTPServer(
     ("127.0.0.1", int(os.getenv("ORBIT_MOCK_PORT", "18982"))), Cloud
 ).serve_forever()
