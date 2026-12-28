@@ -1,5 +1,6 @@
 """Run against a disposable schema and isolated service processes."""
 
+import demo
 import argparse
 import json
 import os
@@ -43,91 +44,53 @@ from support import (
 
 
 def administration():
-    policies = "/admin/policies"
     topic = "/admin/topics/review"
-    rule = {
-        "version": 3,
-        "deny_input": "全局禁止",
-        "deny_output": "账号",
-        "audiences": ["invoice-mcp"],
-        "max_active": 8,
-        "max_per_user": 2,
-        "max_per_topic": 2,
-        "max_bytes": 65536,
-    }
-    call(policies, rule, token=ADMIN, expected=201)
-    call(policies, {**rule, "version": 4}, expected=401)
-    call(policies, {**rule, "deny_input": "伪造改写"}, token=ADMIN, expected=409)
-    verdict = call(
-        policies + "/3/test",
-        {
-            "input": "全局禁止",
-            "output": "账号 123456789012",
-            "audience": "contract-mcp",
-        },
-        token=ADMIN,
-    )
-    assert verdict == {
-        "input_blocked": True,
-        "output_blocked": True,
-        "target_allowed": False,
-    }, verdict
-    call(policies + "/active", {"version": 2, "observe_version": 3}, token=ADMIN)
+    call("/admin/policies", token=ADMIN, expected=404)
+    call("/admin/policies/1/test", {}, token=ADMIN, expected=404)
     release = {
         "version": 1,
         "audience": "invoice-mcp",
+        "tools": ["query"],
         "image": "finance-v1",
         "skills": "测试主题",
         "deny_input": "主题禁止",
         "deny_output": "",
         "max_active": 1,
-        "max_bytes": 32768,
     }
+    call(topic + "/releases", {**release, "observe": True}, token=ADMIN, expected=422)
     call(topic + "/releases", release, token=ADMIN, expected=201)
     call(topic + "/active", {"version": 1, "enabled": True}, token=ADMIN)
     session = call("/sessions", {"topic_id": "review"}, expected=201)["session_id"]
     path = "/sessions/" + session + "/runs"
     call(path, {"input": "主题禁止"}, key="topic", expected=422)
-    run = submit(session, "全局禁止")
+    run = submit(session, "核对发票")
     stream = "/runs/" + run + "/events/stream"
     assert "**** 1234" in call(stream)
     assert (
         sql(
-            f"select count(*) from orbit_audit where run_id='{run}' and guard_version=3 and action in ('INPUT_CHECK','OUTPUT_CHECK') and outcome='OBSERVED' and detail->>'expected'='DENY'"
+            f"select count(*) from orbit_audit where run_id='{run}' and policy_version=1 and action in ('INPUT_CHECK','OUTPUT_CHECK')"
         )
         == "2"
     )
     assert (
         sql(
-            f"select count(*) from orbit_audit where run_id='{run}' and action='OUTPUT_RECHECK' and outcome='OBSERVED' and guard_version=3"
+            f"select count(*) from orbit_audit where run_id='{run}' and action='OUTPUT_RECHECK'"
         )
-        == "1"
+        == "0"
     )
-    call(policies + "/active", {"version": 3}, token=ADMIN)
-    call(path, {"input": "全局禁止"}, key="deny", expected=422)
-    assert "内容已拦截" in call(stream)
     assert (
         sql(
-            f"select guard_version,detail->>'delivery' from orbit_audit where run_id='{run}' and action='OUTPUT_DELIVER' order by audit_id desc limit 1"
+            f"select policy_version,detail->>'delivery' from orbit_audit where run_id='{run}' and action='OUTPUT_DELIVER' order by audit_id desc limit 1"
         )
-        == "3|BLOCKED"
+        == "1|REDACTED"
     )
-    call("/runs/" + run + "/artifacts/report", expected=403)
-    contracts = call("/sessions", {"topic_id": "contracts"}, expected=201)["session_id"]
-    call(
-        "/sessions/" + contracts + "/runs",
-        {"input": "被禁用的工具"},
-        key="mcp",
-        expected=403,
-    )
-    call(policies + "/active", {"version": 2}, token=ADMIN)
-    assert "**** 1234" in call(stream)
+    assert "**** 1234" in call("/runs/" + run + "/artifacts/report")
     call(topic + "/active", {"version": 1, "enabled": False}, token=ADMIN)
     call("/sessions", {"topic_id": "review"}, user="new-user", expected=403)
     for resource in (stream, "/runs/" + run + "/artifacts/report"):
         call(resource, expected=403)
     print(
-        "PASS: admin credentials, immutable releases, policy preview, observation, publish, rollback, disabled topic"
+        "PASS: admin credentials, immutable releases, topic checks, publish, disabled topic"
     )
 
 
@@ -160,13 +123,13 @@ def scenario(root, restart):
     assert {a["filename"] for a in assets} == {
         "report.txt",
         "发票明细.txt",
-        "源文件.bin",
+        "不可交付",
     }, assets
     assert all(a["version"] == run and "worktree" not in str(a) for a in assets)
     assert "history" not in str(assets)
     for item in assets:
         url = catalog + "/" + item["artifact_id"]
-        if item["filename"].endswith(".bin"):
+        if item["filename"] == "不可交付":
             assert item["delivery"] == "BLOCKED"
             call(url, expected=403)
         else:
@@ -189,6 +152,7 @@ def scenario(root, restart):
             "run_id": run,
             "sandbox_id": "bad",
             "audience": "invoice-mcp",
+            "tools": ["query"],
         },
         token=TOKEN,
         expected=401,
@@ -200,6 +164,7 @@ def scenario(root, restart):
         "run_id": run,
         "sandbox_id": first_box,
         "audience": "invoice-mcp",
+        "tools": ["query"],
     }
     call("/internal/verify", claim, token=IDENTITY, expected=403)
     wait_sql(
@@ -222,15 +187,10 @@ def scenario(root, restart):
     )
     assert "run.completed" in call(stream)
     sql("update orbit_topic set block_output=true where topic_id='finance'")
-    filtered = call(stream)
-    assert (
-        "**** 1234" not in filtered
-        and "内容已拦截" in filtered
-        and "run.completed" in filtered
-    )
-    call(report, expected=403)
-    assert "内容已拦截" in str(call(history))
-    assert all(x["delivery"] == "BLOCKED" for x in call(catalog)["artifacts"])
+    assert "**** 1234" in call(stream)
+    assert "**** 1234" in call(report)
+    assert "**** 1234" in str(call(history))
+    assert assets == call(catalog)["artifacts"]
     sql("update orbit_topic set block_output=false where topic_id='finance'")
     call(path, {"input": "投资建议"}, key="topic", expected=422)
     pause = Path(root, "cloud", "pause")
@@ -311,7 +271,7 @@ def scenario(root, restart):
     assert not (cloud / "drop-receipt").exists()
     # Test immutable release changes while a box is still warm.
     sql(
-        "begin; insert into orbit_release(topic_id,version,image,skills,audience) values('finance',2,'finance-v1','新技能','invoice-mcp');update orbit_topic set policy_version=2 where topic_id='finance';commit"
+        "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants) select topic_id,2,image,'新技能',audience,resources_id,mcp_grants from orbit_release where topic_id='finance' and version=1;update orbit_topic set policy_version=2 where topic_id='finance';commit"
     )
     fresh = submit(session, "加载新版")
     assert "新技能" in call("/runs/" + fresh + "/events/stream")
@@ -363,7 +323,7 @@ def scenario(root, restart):
     )
     for operation in ("越界读文件", "读取工作负载凭据", "访问未授权网络"):
         denied = submit(other, operation)
-        assert "run.failed" in call("/runs/" + denied + "/events/stream")
+        assert "run.cancelled" in call("/runs/" + denied + "/events/stream")
         assert (
             sql(
                 f"select count(*) from orbit_audit where run_id='{denied}' and action='EXECUTION_CHECK' and outcome='DENIED' and source='SANDBOX'"
@@ -388,7 +348,7 @@ def scenario(root, restart):
     assert "run.failed" in call("/runs/" + lost + "/events/stream")
     assert sql(f"select count(*) from orbit_resolution where run_id='{lost}'") == "1"
     sql(
-        "begin; insert into orbit_release(topic_id,version,image,skills,audience) values('contracts',2,'unknown','示例','contract-mcp');update orbit_topic set policy_version=2 where topic_id='contracts';commit"
+        "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants) select topic_id,2,'unknown','示例',audience,resources_id,mcp_grants from orbit_release where topic_id='contracts' and version=1;update orbit_topic set policy_version=2 where topic_id='contracts';commit"
     )
     invalid = submit(other, "镜像未批准")
     assert "run.failed" in call("/runs/" + invalid + "/events/stream")
@@ -432,6 +392,9 @@ if __name__ == "__main__":
             ORBIT_AGENT_TOKEN=INTERNAL,
             ORBIT_PLATFORM_TOKEN=PLATFORM,
             ORBIT_AGENT_URL=CLOUD,
+            ORBIT_SANDBOX_IMAGES=",".join(demo.IMAGES),
+            ORBIT_MCP_DISCOVERY_ENDPOINTS=demo.endpoints(CLOUD),
+            ORBIT_PLATFORM_URL=CLOUD,
             ORBIT_URL=BASE,
             SERVER_ADDRESS="127.0.0.1",
             SERVER_PORT="18981",
@@ -452,7 +415,9 @@ if __name__ == "__main__":
                 "004_admin.sql",
                 "006_execution.sql",
                 "007_audit.sql",
-                "local.sql",
+                "008_enforced_policies.sql",
+                "009_mcp.sql",
+                "010_topic_guardrails.sql",
             ):
                 sql(Path("sql", file).read_text())
             if Path("local/cloud.py").exists():
@@ -474,6 +439,8 @@ if __name__ == "__main__":
                 )
             )
             wait_for(BASE + "/actuator/health", processes[-1])
+
+            demo.seed(BASE, CLOUD, ADMIN)
 
             def restart():
                 previous = processes[-1]
@@ -509,11 +476,38 @@ if __name__ == "__main__":
             if only in (None, "cancel"):
                 cancellation_in_flight(cloud)
             if only == "browser":
-                sql("""insert into orbit_audit(request_id,user_id,topic_id,run_id,action,outcome,occurred_at)
-                    select 'page-'||n,'alice','finance','r_browser','OUTPUT_RECHECK','ALLOWED',now() from generate_series(1,101) n""")
+                session = call("/sessions", {"topic_id": "finance"}, expected=201)[
+                    "session_id"
+                ]
+                call(
+                    f"/sessions/{session}/runs",
+                    {"input": "token=blocked"},
+                    key="reject",
+                    expected=422,
+                    **{"X-Request-ID": "rejected-demo"},
+                )
+                sql("""insert into orbit_audit(request_id,user_id,topic_id,run_id,session_id,action,outcome,detail,policy_version,rule,occurred_at)
+                    select req,'alice','finance','r_blocked','s_blocked',act,result,data::jsonb,5,case when act='OUTPUT_CHECK' then 'TOPIC' end,now()
+                    from (values
+                      ('ticket-a','TICKET_VERIFY','REQUESTED','{"phase":"REQUEST"}'),
+                      ('ticket-b','TICKET_VERIFY','REQUESTED','{"phase":"REQUEST"}'),
+                      ('root','TICKET_VERIFY','ALLOWED','{"phase":"DECISION","subrequest_id":"ticket-a","audience":"kefu-mcp"}'),
+                      ('ticket-b','TICKET_VERIFY','DENIED','{"phase":"DECISION"}'),
+                      ('root','OUTPUT_CHECK','DENIED','{}'),
+                      ('root','RUN_FINISH','SUCCESS','{"status":"COMPLETED","delivery":"BLOCKED"}'),
+                      ('root','OUTPUT_DELIVER','SUCCESS','{"delivery":"BLOCKED","channel":"SSE"}')
+                    ) v(req,act,result,data)""")
+                sql("""insert into orbit_audit(request_id,user_id,topic_id,run_id,session_id,sandbox_id,action,outcome,occurred_at)
+                    select 'page-'||n,'alice','finance','r_browser','s_browser','box_browser','OUTPUT_CHECK','ALLOWED',now() from generate_series(1,101) n""")
                 subprocess.run(
                     ["node", "admin/test/browser.mjs"],
-                    env=dict(os.environ, ORBIT_URL=BASE, ORBIT_ADMIN_TOKEN=ADMIN),
+                    env=dict(
+                        os.environ,
+                        ORBIT_URL=BASE,
+                        ORBIT_ADMIN_TOKEN=ADMIN,
+                        INVOICE_URL=demo.services(CLOUD)["invoice-mcp"]["endpoint"],
+                        CUSTOMER_URL=demo.services(CLOUD)["contract-mcp"]["endpoint"],
+                    ),
                     check=True,
                 )
             if only in (None, "console"):

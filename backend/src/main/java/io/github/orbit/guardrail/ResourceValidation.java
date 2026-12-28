@@ -1,22 +1,19 @@
-package io.github.orbit.topic;
+package io.github.orbit.guardrail;
 
 import io.github.orbit.SandboxPath;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
-import io.github.orbit.guardrail.Guardrails;
+import io.github.orbit.TopicResources;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.HashSet;
-import java.util.Set;
 import org.springframework.http.HttpStatus;
 
-final class ResourceValidation {
+public final class ResourceValidation {
   private ResourceValidation() {}
 
-  static void check(TopicCatalog.Configuration config) {
-    require(Set.of("finance-v1", "contracts-v1").contains(config.image()));
-    var resources = config.resources();
+  public static void check(TopicResources resources) {
     long bytes = 0;
     var ids = new HashSet<String>();
     for (var skill : resources.skills()) {
@@ -43,23 +40,25 @@ final class ResourceValidation {
       require(
           !server.audience().equals("disabled")
               && audiences.add(server.audience())
-              && (server.helper().isEmpty() || helpers.contains(server.helper())));
+              && helpers.contains(server.helper()));
       require(new HashSet<>(server.tools()).size() == server.tools().size());
-      if (!server.endpoint().equals("mock://" + server.audience())) {
-        try {
-          var endpoint = new URI(server.endpoint());
-          require(
-              "https".equals(endpoint.getScheme())
-                  && endpoint.getHost() != null
-                  && endpoint.getUserInfo() == null
-                  && endpoint.getQuery() == null
-                  && endpoint.getFragment() == null);
-        } catch (URISyntaxException error) {
-          throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
-        }
-      }
+      require(validEndpoint(server.endpoint()));
     }
     require(bytes <= 8388608);
+  }
+
+  static boolean validEndpoint(String value) {
+    try {
+      var endpoint = new URI(value);
+      return ("https".equals(endpoint.getScheme())
+              || ("http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost())))
+          && endpoint.getHost() != null
+          && endpoint.getUserInfo() == null
+          && endpoint.getQuery() == null
+          && endpoint.getFragment() == null;
+    } catch (URISyntaxException error) {
+      return false;
+    }
   }
 
   private static long size(String text) {

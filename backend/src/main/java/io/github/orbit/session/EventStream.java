@@ -1,7 +1,6 @@
 package io.github.orbit.session;
 
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
-import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.sandbox.SnapshotStore;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -19,7 +18,6 @@ import tools.jackson.databind.ObjectMapper;
 class EventStream {
   private final SessionService sessions;
   private final RunRepository runs;
-  private final Guardrails guards;
   private final ObjectMapper json;
   private final Optional<SnapshotStore> store;
 
@@ -42,7 +40,7 @@ class EventStream {
 
   record Event(String runId, long sequence, Run.Kind kind, String content) {}
 
-  record CheckedDelivery(long policyVersion, long guardVersion, Run.Delivery decision) {}
+  record CheckedDelivery(long policyVersion, Run.Delivery decision) {}
 
   record Item(
       long id,
@@ -80,48 +78,10 @@ class EventStream {
   }
 
   private List<Item> visible(Run run, String user, List<Event> events) {
-    var policy = sessions.currentPolicy(run, user);
-    var rules = guards.current(false);
+    sessions.currentPolicy(run, user);
+    var delivery = new CheckedDelivery(run.policyVersion(), run.delivery());
     return events.stream()
-        .map(
-            e -> {
-              String text = e.content();
-              Run.Delivery decision = run.delivery();
-              if (text != null) {
-                boolean interrupted =
-                    e.kind() == Run.Kind.MESSAGE_DELTA
-                        && (run.status() == Run.Status.CANCELLED
-                            || run.status() == Run.Status.FAILED);
-                boolean global = rules.deniesOutput(text);
-                String safe = guards.display(text, interrupted || global || policy.blocked(text));
-                if (!safe.equals(text)) {
-                  Run.Rule reason =
-                      interrupted
-                          ? Run.Rule.INTERRUPTED
-                          : global
-                              ? Run.Rule.GLOBAL
-                              : policy.blocked(text)
-                                  ? Run.Rule.TOPIC
-                                  : guards.reject(text) ? Run.Rule.CREDENTIAL : Run.Rule.ACCOUNT;
-                  decision =
-                      reason == Run.Rule.ACCOUNT ? Run.Delivery.REDACTED : Run.Delivery.BLOCKED;
-                  sessions.reevaluated(run, policy, rules, reason);
-                } else sessions.reevaluated(run, policy, rules, null);
-                sessions.observeRecheck(
-                    run,
-                    policy,
-                    rules,
-                    policy.observesOutput(text),
-                    rules.observesOutput(text),
-                    decision);
-                text = safe;
-              }
-              return new Item(
-                  e.sequence(),
-                  e.kind().wire(),
-                  text,
-                  new CheckedDelivery(policy.policyVersion(), rules.version(), decision));
-            })
+        .map(e -> new Item(e.sequence(), e.kind().wire(), e.content(), delivery))
         .toList();
   }
 
@@ -129,7 +89,6 @@ class EventStream {
 
   long validate(String user, String id, String cursor) {
     sessions.read(user, id);
-    guards.current(false);
     if (!cursor.matches("[0-9]{1,18}"))
       throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     long start = Long.parseLong(cursor);

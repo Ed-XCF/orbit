@@ -11,9 +11,9 @@ interface SessionRepository extends Repository<SessionService.Session, String> {
   @Query(
       """
       select exists(select 1 from orbit_binding where sandbox_id=:box and session_id=:id
-       and state='READY' and policy_version=:version and guard_version=:guard)
+       and state='READY' and policy_version=:version)
       """)
-  boolean readyFor(String box, String id, long version, long guard);
+  boolean readyFor(String box, String id, long version);
 
   @Query("select * from orbit_session where session_id=:id")
   Optional<SessionService.Session> read(String id);
@@ -33,15 +33,15 @@ interface SessionRepository extends Repository<SessionService.Session, String> {
   @Modifying
   @Query(
       "update orbit_session set"
-          + " sandbox_id=:box,binding_version=:version,guard_version=:guard,memory_version=:memory,last_used=now()"
+          + " sandbox_id=:box,binding_version=:version,memory_version=:memory,last_used=now()"
           + " where session_id=:id")
-  void bind(String id, String box, long version, long guard, long memory);
+  void bind(String id, String box, long version, long memory);
 
   @Modifying
   @Query(
-      "insert into orbit_binding(sandbox_id,session_id,state,policy_version,guard_version,image)"
-          + " values(:box,:id,'CREATING',:version,:guard,:image)")
-  void createBinding(String id, String box, long version, long guard, String image);
+      "insert into orbit_binding(sandbox_id,session_id,state,policy_version,image)"
+          + " values(:box,:id,'CREATING',:version,:image)")
+  void createBinding(String id, String box, long version, String image);
 
   @Modifying
   @Query(
@@ -90,7 +90,7 @@ interface SessionRepository extends Repository<SessionService.Session, String> {
   @Modifying
   @Query(
       "update orbit_session set"
-          + " sandbox_id=null,agent_session_id=null,binding_version=null,guard_version=null,memory_version=null,blocked_reason=null"
+          + " sandbox_id=null,agent_session_id=null,binding_version=null,memory_version=null,blocked_reason=null"
           + " where sandbox_id=:box and blocked_reason='RELEASING'")
   void clear(String box);
 

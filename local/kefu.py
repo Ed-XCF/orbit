@@ -10,7 +10,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import support
-from kefu_mcp import AUDIENCE, TOOLS
+import demo
+from kefu_mcp import AUDIENCE, CUSTOMER, SERVICE
 
 BASE = "http://127.0.0.1:18081"
 
@@ -21,66 +22,41 @@ def configure(orbit, token):
             "/admin/" + path, body, base=orbit, token=token, expected=status
         )
 
-    path = "topics/kefu"
+    topic = CUSTOMER["TOPIC"].copy()
+    topic_id = topic.pop("id")
+    path = "topics/" + topic_id
     existing = next(
-        (t for t in admin("topics")["topics"] if t["topic_id"] == "kefu"), None
+        (t for t in admin("topics")["topics"] if t["topic_id"] == topic_id), None
     )
     if existing and (existing["has_draft"] or not existing["enabled"]):
         raise RuntimeError("客服主题有未发布草稿或已停用，请先在控制台处理")
-    cfg = admin(path if existing else "topics/finance")["configuration"]
-    if not existing:
-        cfg.update(
-            name="客服",
-            description="本地订单、物流和退款演示",
-            deny_input="",
-            deny_output="",
-            resources={"skills": [], "servers": [], "helpers": []},
-        )
+    cfg = (
+        admin(path)["configuration"]
+        if existing
+        else dict(topic, resources={"skills": [], "servers": [], "helpers": []})
+    )
     resources = cfg["resources"]
     server = next((s for s in resources["servers"] if s["audience"] == AUDIENCE), None)
-    if server and (
-        server["endpoint"] != "mock://" + AUDIENCE
-        or not set(TOOLS) <= set(server["tools"])
-    ):
-        raise RuntimeError("已有客服 MCP 与演示配置不一致，请检查工具和地址")
-    policies = admin("policies")
-    active = next(
-        p for p in policies["versions"] if p["version"] == policies["active_version"]
-    )
     if server:
-        if AUDIENCE not in active["audiences"]:
-            raise RuntimeError("当前全局护栏未允许客服 MCP，请在控制台确认")
         return
-    if AUDIENCE not in active["audiences"]:
-        version = max(p["version"] for p in policies["versions"]) + 1
-        admin(
-            "policies",
-            dict(active, version=version, audiences=active["audiences"] + [AUDIENCE]),
-            201,
-        )
-        admin(
-            "policies/active",
-            {"version": version, "observe_version": policies["observe_version"]},
-        )
-    resources["servers"].append(
-        {
-            "name": "客服订单服务",
-            "audience": AUDIENCE,
-            "endpoint": "mock://" + AUDIENCE,
-            "tools": list(TOOLS),
-            "helper": "",
-        }
+    registry = admin("mcp")
+    catalog = registry["resources"]
+    registered = SERVICE
+    existing_service = next(
+        (s for s in catalog["servers"] if s["audience"] == AUDIENCE), None
     )
+    if existing_service and existing_service != registered:
+        raise RuntimeError("请检查客服服务地址、工具与认证程序")
+    if demo.PROGRAM not in catalog["helpers"]:
+        catalog["helpers"].append(demo.PROGRAM)
+    if not existing_service:
+        catalog["servers"].append(registered)
+        admin("mcp", registry)
+    resources["servers"].append(registered)
+    if demo.PROGRAM not in resources["helpers"]:
+        resources["helpers"].append(demo.PROGRAM)
     if not resources["skills"]:
-        resources["skills"].append(
-            {
-                "id": "order-support",
-                "name": "订单客服",
-                "files": {
-                    "SKILL.md": "根据订单号查询订单、物流和退款，缺少订单号时先询问。只读查询，不执行退款。"
-                },
-            }
-        )
+        resources["skills"].append(CUSTOMER["SKILL"])
     draft = {"configuration": cfg}
     if existing:
         draft["revision"] = existing["revision"]
@@ -90,7 +66,6 @@ def configure(orbit, token):
         {
             "revision": admin(path)["topic"]["revision"],
             "enabled": True,
-            "observe": False,
         },
     )
 
@@ -155,7 +130,7 @@ class Customer(BaseHTTPRequestHandler):
             ):
                 return self.send_error(400)
             if not sid:
-                with orbit("/sessions", {"topic_id": "kefu"}) as res:
+                with orbit("/sessions", {"topic_id": CUSTOMER["TOPIC"]["id"]}) as res:
                     sid = json.load(res)["session_id"]
             with orbit(
                 f"/sessions/{sid}/runs",

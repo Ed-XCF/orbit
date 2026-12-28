@@ -1,0 +1,38 @@
+{
+  "topic": "finance",
+  "skills": [
+    {
+      "name": "发票核验",
+      "id": "invoice-check",
+      "files": {
+        "SKILL.md": "# 发票核验\n\n逐笔核对发票号码、金额和开票日期，标注重复项。",
+        "scripts/totals.py": "def total(amounts):\n    return sum(amounts)\n"
+      }
+    },
+    {
+      "name": "财务报表分析",
+      "id": "report-analysis",
+      "files": {
+        "SKILL.md": "# 财务报表分析\n\n按月汇总收支，列出主要差异和数据来源。"
+      }
+    },
+    {
+      "name": "费用分类",
+      "id": "expense-classifier",
+      "files": {
+        "SKILL.md": "# 费用分类\n\n按照费用类别归集报销条目，缺少依据的项目单独列示。"
+      }
+    }
+  ],
+  "grants": {
+    "invoice-mcp": [
+      "query",
+      "list",
+      "verify"
+    ],
+    "contract-mcp": [
+      "read",
+      "search"
+    ]
+  }
+}

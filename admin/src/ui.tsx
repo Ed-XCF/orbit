@@ -1,13 +1,13 @@
+import { Input } from "@/components/ui/input"
+import { Button } from "@/components/ui/button"
 import { useEffect, useId, useRef, useState, type ReactNode, type InputHTMLAttributes } from "react"
 import {
   AlertCircle,
   BookOpen,
   Boxes,
   BriefcaseBusiness,
-  ChartNoAxesCombined,
   Check,
   CircleX,
-  FileText,
   FolderClosed,
   LoaderCircle,
   Orbit,
@@ -27,16 +27,10 @@ export function Brand() {
   )
 }
 
-export function TopicIcon({ topic }: { topic: Topic }) {
-  const Icon =
-    topic.topic_id === "finance"
-      ? ChartNoAxesCombined
-      : topic.topic_id === "contracts"
-        ? FileText
-        : BriefcaseBusiness
+export function TopicIcon() {
   return (
-    <span className={"topic-icon " + (topic.topic_id === "contracts" ? "copper" : "")}>
-      <Icon size={21} />
+    <span className="topic-icon">
+      <BriefcaseBusiness size={21} />
     </span>
   )
 }
@@ -70,7 +64,8 @@ export function SearchField({
   return (
     <div className="search">
       <Search size={16} />
-      <input
+      <Input
+        className="pr-7 pl-[34px] text-sm text-foreground bg-white/80"
         placeholder={placeholder}
         aria-label={placeholder}
         value={value}
@@ -93,7 +88,7 @@ export function Field({
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input {...attrs} id={id} aria-describedby={hint ? id + "-hint" : undefined} />
+      <Input {...attrs} id={id} aria-describedby={hint ? id + "-hint" : undefined} />
       {hint && <small id={id + "-hint"}>{hint}</small>}
     </div>
   )
@@ -128,6 +123,7 @@ type DialogProps = {
 }
 export function Dialog({ title, children, save, submit, close, danger, drawer, disabled }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
+  const pressedBackdrop = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, showError] = useState("")
   useEffect(() => {
@@ -140,6 +136,13 @@ export function Dialog({ title, children, save, submit, close, danger, drawer, d
       aria-label={title}
       className={drawer ? "drawer" : "modal"}
       ref={ref}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === e.currentTarget && e.button === 0
+      }}
+      onClick={(e) => {
+        if (!busy && pressedBackdrop.current && e.target === e.currentTarget) close()
+        pressedBackdrop.current = false
+      }}
       onCancel={(e) => {
         e.preventDefault()
         if (!busy) close()
@@ -170,18 +173,18 @@ export function Dialog({ title, children, save, submit, close, danger, drawer, d
         <fieldset disabled={busy}>{children}</fieldset>
         {error && <Problem text={error} />}
         <footer>
-          <button className="btn" type="button" disabled={busy} onClick={close}>
+          <Button variant="outline" type="button" disabled={busy} onClick={close}>
             {save ? "取消" : "关闭"}
-          </button>
+          </Button>
           {save && (
-            <button
-              className={"btn " + (danger ? "danger" : "primary")}
+            <Button
+              variant={danger ? "destructive" : "default"}
               type="submit"
               disabled={busy || disabled}
             >
               {busy && <LoaderCircle className="spinner" size={16} />}
               {submit ?? "保存草稿"}
-            </button>
+            </Button>
           )}
         </footer>
       </form>
@@ -197,22 +200,20 @@ export function Guide({ close }: { close: () => void }) {
         <p>在左侧新建主题，填写名称和唯一的主题 ID。发布并启用后，业务系统即可通过主题 ID 创建会话。</p>
         <h3>配置资源</h3>
         <p>
-          一个 Skill 对应一个含 SKILL.md 的目录。可上传脚本和说明文件。MCP
-          服务按目标和工具授权。在服务的「服务认证」中选择内置模拟换票、新建或复用换票程序。修改共享程序时，仅当前服务使用新副本。请勿在文件或地址中写入密钥。
+          一个 Skill 对应一个含 SKILL.md 的目录。先在「MCP
+          服务」注册服务、获取工具清单并绑定换票程序。主题只需选择服务并勾选工具。发布后生效。请勿在文件或地址中写入密钥。
         </p>
         <h3>执行护栏</h3>
         <p>
-          在「主题护栏」查看或收紧沙箱权限。出站域名和 MCP
-          目标分别授权，工作目录权限、违规处理和资源上限取更严格的限制。用「测试执行护栏」验证操作是否允许。
+          在「主题护栏」设置沙箱权限。出站域名和 MCP
+          目标分别授权，工作目录可设为禁止访问、只读或可读写。违规时拒绝操作并停止任务。用「测试执行护栏」验证操作是否允许。
         </p>
         <h3>发布与回滚</h3>
+        <p>资源与设置保存到共享草稿。发布后，新任务采用最新版本。可从版本记录查看历史配置并恢复。</p>
+        <h3>服务认证</h3>
         <p>
-          资源与设置保存到共享草稿。发布后，新任务采用最新版本。只观察护栏时，当前版本继续执行，观察结果写入审计。可从版本记录查看历史配置并恢复。
-        </p>
-        <h3>本地模拟</h3>
-        <p>
-          沙箱、身份和 MCP
-          均为本地模拟。仅分发资源文件，不运行上传的代码，不连接外部服务。令牌仅保留在当前页面内，刷新后需重新登录。
+          请为每个 MCP
+          服务绑定换票程序。服务地址需在部署配置允许的范围内。管理令牌仅保留在当前页面内，刷新后需重新登录。
         </p>
       </div>
     </Dialog>

@@ -22,9 +22,12 @@ def verify(objects):
         "003_guardrails",
         "004_admin",
         "006_execution",
-        "local",
+        "009_mcp",
     ):
         sql(Path("sql", file + ".sql").read_text())
+    sql("""insert into orbit_topic(topic_id,engine) values ('finance','DSH_AGENT');
+    insert into orbit_rule(version,audiences,max_per_user) values(2,'invoice-mcp',7);
+    update orbit_guard set active_version=2,mcp_revision=1;""")
     base = dict(
         session_id="s",
         topic_id="finance",
@@ -69,6 +72,8 @@ def verify(objects):
     (objects / packed).write_bytes(good)
     migrate(objects)
     migrate(objects)
+    assert sql("select max_per_user from orbit_capacity") == "7"
+    assert sql("select to_regclass('orbit_rule') is null") == "t"
     assert sql(
         "select audit_id,action,outcome from orbit_audit order by audit_id"
     ).splitlines() == [

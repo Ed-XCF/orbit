@@ -8,25 +8,18 @@ export type Server = {
 }
 export type Helper = { id: string; name: string; filename: string; content: string }
 export type Resources = { skills: Skill[]; servers: Server[]; helpers: Helper[] }
+export type Registry = { revision: number; resources: Resources }
 export type Execution = {
   network_hosts: readonly string[]
   file_access: "NONE" | "READ_ONLY" | "READ_WRITE"
-  cpu_cores: number
-  memory_mib: number
-  max_processes: number
-  max_files: number
-  violation_action: "DENY" | "STOP"
 }
-export type Operation =
-  "CONNECT" | "MCP" | "READ" | "WRITE" | "CPU" | "MEMORY" | "PROCESSES" | "FILES" | "STORAGE"
+export type Operation = "CONNECT" | "MCP" | "READ" | "WRITE"
 export type ExecutionTrial = {
-  probe: { operation: Operation; target: string; amount: number; tool?: string }
+  probe: { operation: Operation; target: string; tool?: string }
   tools?: Record<string, string[]>
   execution: Execution | null
-  max_bytes: number
 }
-export type Observation = { rule: Operation; action: Execution["violation_action"]; hits: number }
-export type ExecutionResult = { allowed: boolean; violation_action: Execution["violation_action"] }
+export type ExecutionResult = { allowed: boolean }
 export type Config = {
   execution: Execution | null
   name: string
@@ -34,7 +27,6 @@ export type Config = {
   image: string
   resources: Resources
   max_active: number
-  max_bytes: number
   deny_input: string
   deny_output: string
 }
@@ -45,7 +37,6 @@ export type Topic = {
   engine: string
   enabled: boolean
   active_version: number | null
-  observe_version: number | null
   has_draft: boolean
   revision: number
 }
@@ -53,7 +44,7 @@ export type Version = {
   version: number
   name: string
   image: string
-  observe: boolean
+  draft_only: boolean
   created_at: string | null
 }
 export type View = {
@@ -61,20 +52,18 @@ export type View = {
   configuration: Config
   versions: Version[]
 }
-export type Policy = Pick<Config, "deny_input" | "deny_output" | "max_bytes" | "max_active"> & {
-  version: number
-  execution: Execution
-  audiences: string[]
+export type Capacity = {
+  revision: number
+  max_active: number
   max_per_user: number
   max_per_topic: number
 }
-export type Policies = { active_version: number; observe_version: number | null; versions: Policy[] }
-export type Catalog = { topics: Topic[] }
-export type SampleResult = { input_blocked: boolean; output_blocked: boolean; target_allowed: boolean }
+export const defaultExecution: Execution = { network_hosts: [], file_access: "READ_WRITE" }
+export type Catalog = { topics: Topic[]; images: string[] }
 export const kinds = { skills: "Skill", servers: "MCP 服务" } as const
 export type Kind = keyof typeof kinds
 export const categories = Object.keys(kinds) as Kind[]
-export const images = ["finance-v1", "contracts-v1"]
+
 export const idPattern = "[a-z0-9_\\-]{1,128}"
 export const split = (text: string) => [
   ...new Set(
@@ -86,14 +75,13 @@ export const split = (text: string) => [
 ]
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-export function newConfiguration(name: string, description: string): Config {
+export function newConfiguration(name: string, description: string, image: string): Config {
   return {
     name,
     description,
-    image: images[0],
+    image,
     execution: null,
     max_active: 32,
-    max_bytes: 8388608,
     deny_input: "",
     deny_output: "",
     resources: { skills: [], servers: [], helpers: [] },
@@ -110,12 +98,7 @@ export function changes(current: Config | null, draft: Config) {
     if (programChanged || !same(current?.resources[kind] ?? [], draft.resources[kind]))
       groups.push(kinds[kind])
   }
-  if (
-    !current ||
-    current.image !== draft.image ||
-    current.max_active !== draft.max_active ||
-    current.max_bytes !== draft.max_bytes
-  )
+  if (!current || current.image !== draft.image || current.max_active !== draft.max_active)
     groups.push("运行设置")
   if (!current || current.deny_input !== draft.deny_input || current.deny_output !== draft.deny_output)
     groups.push("主题护栏")
@@ -132,12 +115,12 @@ export function resourceErrors(resources: Resources) {
     if (items.some((r) => !r.name.trim())) return "请填写资源名称。"
   }
   for (const s of resources.servers) {
-    if (s.helper && !resources.helpers.some((h) => h.id === s.helper))
-      return s.name + " 仍在使用该换票程序，请先修改服务绑定。"
+    if (!s.helper || !resources.helpers.some((h) => h.id === s.helper))
+      return s.name + " 需要绑定换票程序。"
     if (!s.tools.length || s.tools.some((tool) => !/^[\w.-]{1,128}$/.test(tool)))
       return "请输入工具名称，仅允许英文、数字、点、短横线和下划线。"
-    if (s.endpoint !== "mock://" + s.audience && !/^https:\/\/[^@/?#\s]+(\/[^?#\s]*)?$/.test(s.endpoint))
-      return "请填写无凭证、无查询参数的 HTTPS 地址，或使用本地模拟地址。"
+    if (!/^(https:\/\/[^@/?#\s]+|http:\/\/127\.0\.0\.1(:\d+)?)(\/[^?#\s]*)?$/.test(s.endpoint))
+      return "请填写有效的服务地址。"
   }
   if (resources.skills.some((s) => !s.files["SKILL.md"]?.trim()))
     return "每个 Skill 的根目录都需要非空的 SKILL.md。"
@@ -187,23 +170,6 @@ export async function readSkill(input: File[]): Promise<Skill> {
   return { name: folder, id: /^[a-z0-9_-]{1,128}$/.test(folder) ? folder : "", files: contents }
 }
 
-export function effectiveExecution(global: Execution, topic: Execution | null): Execution {
-  if (!topic) return global
-  const access = ["NONE", "READ_ONLY", "READ_WRITE"]
-  return {
-    network_hosts: global.network_hosts.filter((host) => topic.network_hosts.includes(host)),
-    file_access:
-      access.indexOf(global.file_access) < access.indexOf(topic.file_access)
-        ? global.file_access
-        : topic.file_access,
-    cpu_cores: Math.min(global.cpu_cores, topic.cpu_cores),
-    memory_mib: Math.min(global.memory_mib, topic.memory_mib),
-    max_processes: Math.min(global.max_processes, topic.max_processes),
-    max_files: Math.min(global.max_files, topic.max_files),
-    violation_action: global.violation_action === "STOP" ? "STOP" : topic.violation_action,
-  }
-}
-
 function newProgramId(resources: Resources, audience: string) {
   const base = audience.slice(0, 110) + "-helper"
   let id = base
@@ -215,7 +181,31 @@ export function sameProgram(a: Helper | undefined, b: Helper) {
   return a?.filename === b.filename && a.content === b.content
 }
 
-// Edit the service and its credential program in a single draft revision.
+// Resolve the existing grants against the directory without granting new tools.
+export function syncServices(resources: Resources, registry: Resources) {
+  const differences: string[] = []
+  const servers = resources.servers.flatMap((s) => {
+    const current = registry.servers.find((r) => r.audience === s.audience)
+    const tools = s.tools.filter((t) => current?.tools.includes(t))
+    if (!current || !tools.length) {
+      differences.push(s.audience + " · 移除服务及授权（" + s.tools.join("、") + "）")
+      return []
+    }
+    const removed = s.tools.filter((t) => !tools.includes(t))
+    if (removed.length) differences.push(s.audience + " · 取消授权 " + removed.join("、"))
+    if (s.endpoint !== current.endpoint) differences.push(s.audience + " · 地址改为 " + current.endpoint)
+    if (s.name !== current.name) differences.push(s.audience + " · 更名为 " + current.name)
+    const before = resources.helpers.find((h) => h.id === s.helper)
+    const after = registry.helpers.find((h) => h.id === current.helper)
+    if (!same(before, after))
+      differences.push(s.audience + " · 更新认证程序为 " + (after?.name ?? "未绑定换票程序"))
+    return [{ ...current, tools }]
+  })
+  const helpers = registry.helpers.filter((h) => servers.some((s) => s.helper === h.id))
+  return { differences, resources: { ...resources, servers, helpers } }
+}
+
+// Save a service and its credential program in a single directory revision.
 export function withService(
   resources: Resources,
   previous?: string,

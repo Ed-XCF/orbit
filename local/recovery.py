@@ -130,6 +130,17 @@ def failover(root, restart):
 
 def first_ticket(root):
     session = call("/sessions", {"topic_id": "finance"}, expected=201)["session_id"]
+    # Force the verifier to arrive before Orbit receives the start acknowledgement.
+    (root / "slow-receipt").touch()
+    run = submit(session, "立即换票")
+    assert "run.completed" in call(f"/runs/{run}/events/stream")
+    assert (root / ("issued-" + run)).exists() and starts(root, run) == 1
+    assert not (root / ("deferred-" + run)).exists()
+    assert (
+        sql(f"""select string_agg(action||':'||outcome,',' order by audit_id)
+        from orbit_audit where run_id='{run}' and action in ('RUN_START','TICKET_VERIFY')""")
+        == "RUN_START:SUCCESS,TICKET_VERIFY:REQUESTED,TICKET_VERIFY:ALLOWED"
+    )
     for cancel in (True, False):
         hold = root / "hold-query"
         hold.touch()

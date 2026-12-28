@@ -1,3 +1,7 @@
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import { NativeSelect } from "@/components/ui/native-select"
+import { Button } from "@/components/ui/button"
 import { useEffect, useRef, useState } from "react"
 import {
   ChevronDown,
@@ -8,7 +12,6 @@ import {
   Pencil,
   Plus,
   Trash2,
-  Upload,
   Waypoints,
 } from "lucide-react"
 import {
@@ -16,11 +19,9 @@ import {
   idPattern,
   kinds,
   readSkill,
-  readText,
   resourceErrors,
   same,
-  sameProgram,
-  split,
+  syncServices,
   withService,
   type Config,
   type Helper,
@@ -39,7 +40,7 @@ type Props = {
   config: Config
   live: Config | null
   save: (config: Config) => Promise<void>
-  audiences: string[]
+  registry: Resources
 }
 function rows(resources: Resources): Row[] {
   const { skills, servers, helpers } = resources
@@ -62,7 +63,7 @@ function rows(resources: Resources): Row[] {
   ]
 }
 
-export function ResourcePanel({ config, live, save, audiences }: Props) {
+export function ResourcePanel({ registry, config, live, save }: Props) {
   const [filter, select] = useState<Kind | "all">("all")
   const [query, search] = useState("")
   const [edit, setEdit] = useState<Edit | null>(null)
@@ -114,11 +115,11 @@ export function ResourcePanel({ config, live, save, audiences }: Props) {
         <div className="actions">
           <SearchField value={query} onChange={search} placeholder="搜索资源名称或 ID" />
           <div className="dropdown" ref={actions}>
-            <button className="btn primary" aria-expanded={menu} onClick={() => toggle(!menu)}>
+            <Button aria-expanded={menu} onClick={() => toggle(!menu)}>
               <Plus />
               添加资源
               <ChevronDown size={14} />
-            </button>
+            </Button>
             {menu && (
               <div className="choices">
                 {categories.map((kind) => (
@@ -136,7 +137,7 @@ export function ResourcePanel({ config, live, save, audiences }: Props) {
                         {
                           {
                             skills: "技能说明与脚本",
-                            servers: "工具授权与换票程序",
+                            servers: "从全局服务中选择并授权工具",
                           }[kind]
                         }
                       </small>
@@ -187,10 +188,10 @@ export function ResourcePanel({ config, live, save, audiences }: Props) {
                 {kind === "servers" && (
                   <span
                     className="line program-name"
-                    title={"换票程序 · " + (row.program?.name ?? "内置模拟换票")}
+                    title={"换票程序 · " + (row.program?.name ?? "未绑定换票程序")}
                   >
                     <KeyRound size={14} />
-                    <span>{row.program?.name ?? "内置模拟换票"}</span>
+                    <span>{row.program?.name ?? "未绑定换票程序"}</span>
                   </span>
                 )}
               </span>
@@ -242,15 +243,12 @@ export function ResourcePanel({ config, live, save, audiences }: Props) {
           danger
         >
           <p>从草稿中移除「{edit.row?.name}」后，已发布的版本仍会保留这项资源。</p>
-          {edit.row?.program && (
-            <p>同时解除与「{edit.row.program.name}」的绑定。其他服务仍在使用的程序会保留。</p>
-          )}
         </Dialog>
       ) : edit?.kind === "servers" ? (
         <McpEditor
           server={edit.row?.kind === "servers" ? edit.row.data : undefined}
           resources={resources}
-          audiences={audiences}
+          registry={registry}
           close={() => setEdit(null)}
           save={update}
         />
@@ -353,16 +351,16 @@ function SkillEditor({ initial, resources, save, close }: EditorProps & { initia
       />
       <label className="field">
         <span>目录文件（{Object.keys(skill.files).length}）</span>
-        <select value={file} onChange={(e) => choose(e.target.value)}>
+        <NativeSelect value={file} onChange={(e) => choose(e.target.value)}>
           {Object.keys(skill.files).map((f) => (
             <option key={f}>{f}</option>
           ))}
-        </select>
+        </NativeSelect>
       </label>
       <label className="field">
         <span>文件内容</span>
-        <textarea
-          className="code"
+        <Textarea
+          className="font-mono text-sm"
           spellCheck={false}
           rows={7}
           required={file === "SKILL.md"}
@@ -382,200 +380,143 @@ function McpEditor({
   save,
   close,
   resources,
-  audiences,
-}: EditorProps & { server?: Server; audiences: string[] }) {
-  const [name, setName] = useState(server?.name ?? "")
-  const [id, setId] = useState(server?.audience ?? "")
-  const [endpoint, address] = useState(
-    server?.endpoint.startsWith("mock://") ? "" : (server?.endpoint ?? ""),
+  registry,
+}: EditorProps & { server?: Server; registry: Resources }) {
+  const available = registry.servers.filter(
+    (s) => !resources.servers.some((v) => v !== server && v.audience === s.audience),
   )
-  const [tools, allow] = useState(server?.tools.join(", ") ?? "")
-  const [program, change] = useState(resources.helpers.find((h) => h.id === server?.helper))
-  const [error, fail] = useState("")
-  const [reading, wait] = useState(false)
-  const otherServices = resources.servers.filter(
-    (s) => s !== server && program?.id && s.helper === program.id,
-  )
-  const original = resources.helpers.find((h) => h.id === program?.id)
-  const usingSharedFile = !!(program && otherServices.length && sameProgram(original, program))
-  const available = audiences.filter(
-    (a) => !resources.servers.some((s) => s.audience === a && s !== server),
-  )
-  async function upload(file?: File) {
-    if (!file || !program) return
-    fail("")
-    wait(true)
-    try {
-      const content = await readText(file)
-      change((current) => current && { ...current, filename: file.name.normalize("NFC"), content })
-    } catch (e) {
-      fail(message(e))
-    } finally {
-      wait(false)
-    }
-  }
+  const [id, select] = useState(server?.audience ?? "")
+  const current = available.find((s) => s.audience === id)
+  const [tools, allow] = useState(server?.tools.filter((t) => current?.tools.includes(t)) ?? [])
+  const [query, search] = useState("")
+  const [expanded, expand] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const options =
+    current?.tools.filter((t) => t.toLowerCase().includes(query.trim().toLowerCase())) ?? []
   return (
     <Dialog
       drawer
       title={server ? "编辑 MCP 服务" : "添加 MCP 服务"}
       close={close}
-      disabled={reading}
-      save={() => {
-        const next = {
-          name: name.trim(),
-          audience: id,
-          endpoint: endpoint.trim() || "mock://" + id,
-          tools: split(tools),
-          helper: program?.id ?? "",
-        }
-        return save(
-          withService(
-            resources,
-            server?.audience,
-            next,
-            program && {
-              ...program,
-              name: usingSharedFile && original ? original.name : program.name.trim(),
-              filename: program.filename.trim(),
-            },
-          ),
-        )
+      disabled={!current || !tools.length}
+      save={async () => {
+        if (!current) return
+        const servers = withService(resources, server?.audience, { ...current, tools }).servers
+        const synced = syncServices({ ...resources, servers }, registry)
+        if (syncServices(resources, registry).differences.length)
+          throw new Error("请先在主题页查看 MCP 服务变更并同步到草稿。")
+        await save(synced.resources)
       }}
     >
-      <Field
-        label="资源名称"
-        required
-        value={name}
-        maxLength={96}
-        placeholder="例如 发票查询服务"
-        onChange={(e) => setName(e.target.value)}
-      />
-      <label className="field">
-        <span>目标服务（Audience）</span>
-        <select value={id} disabled={!!server} required onChange={(e) => setId(e.target.value)}>
-          <option value="">请选择目标服务</option>
-          {(server && !available.includes(id) ? [id, ...available] : available).map((a) => (
-            <option key={a}>{a}</option>
-          ))}
-        </select>
-        <small>
-          {!available.length && !server
-            ? "当前没有可用目标，可在全局护栏中添加并发布新目标。"
-            : "目标需在全局护栏允许列表中，同一主题内不能重复。"}
-        </small>
-      </label>
-      <Field
-        label="服务地址"
-        value={endpoint}
-        maxLength={512}
-        placeholder={"mock://" + (id || "目标服务")}
-        onChange={(e) => address(e.target.value)}
-        hint="留空使用本地模拟，也可配置不含凭证的 HTTPS 地址。"
-      />
-      <Field
-        label="允许的工具"
-        value={tools}
-        required
-        placeholder="query, list, verify"
-        onChange={(e) => allow(e.target.value)}
-        hint="多个工具名用逗号分隔。"
-      />
-
-      <section className="program-binding">
-        <div className="line">
-          <KeyRound size={17} />
-          <h3>服务认证</h3>
-        </div>
+      {available.length ? (
         <label className="field">
-          <span>换票程序</span>
-          <select
-            disabled={reading}
-            value={program ? program.id || "@new" : ""}
+          <span>选择服务</span>
+          <NativeSelect
+            required
+            value={id}
+            disabled={!!server && !!current}
             onChange={(e) => {
-              const value = e.target.value
-              fail("")
-              change(
-                value === "@new"
-                  ? { id: "", name: "", filename: "exchange.py", content: "" }
-                  : resources.helpers.find((h) => h.id === value),
-              )
+              select(e.target.value)
+              allow([])
+              search("")
+              expand(false)
             }}
           >
-            <option value="">内置模拟换票</option>
-            <option value="@new">新建换票程序</option>
-            {resources.helpers.length > 0 && (
-              <optgroup label="复用主题内的程序">
-                {resources.helpers.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name} · {h.id}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            <option value="">请选择 MCP 服务</option>
+            {available.map((s) => (
+              <option key={s.audience} value={s.audience}>
+                {s.name} · {s.audience}
+              </option>
+            ))}
+          </NativeSelect>
         </label>
-        {!program && (
-          <small>本地由模拟身份服务为当前 MCP 换票。选择新建或复用程序可随服务一起发布。</small>
-        )}
-        {program && (
-          <>
-            {otherServices.length > 0 && (
-              <div className="hint">
-                「{otherServices.map((s) => s.name).join("、")}
-                」也在使用此程序。修改脚本或文件名后，可为当前服务的独立副本命名。
+      ) : (
+        <div className="hint">没有可添加的服务。请先在「MCP 服务」注册。</div>
+      )}
+      {current && (
+        <>
+          <div className="grid gap-1 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+            <span>{current.endpoint}</span>
+            <span>
+              认证　{registry.helpers.find((h) => h.id === current.helper)?.name ?? "未绑定换票程序"}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="允许的工具"
+            className="grid min-w-0 gap-2"
+            onKeyDown={(e) => {
+              if (expanded && e.key === "Escape") {
+                e.preventDefault()
+                expand(false)
+                trigger.current?.focus()
+              }
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <strong>允许的工具</strong>
+              <span className="text-xs text-muted-foreground">
+                已选 {tools.length} / {current.tools.length}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              ref={trigger}
+              aria-label="选择允许的工具"
+              aria-expanded={expanded}
+              className="w-full min-w-0 justify-between"
+              onClick={() => {
+                search("")
+                expand(!expanded)
+              }}
+            >
+              <span className="truncate">{tools.length ? tools.join("、") : "请选择工具"}</span>
+              <ChevronDown className={expanded ? "rotate-180" : ""} />
+            </Button>
+            {expanded && (
+              <div className="grid min-w-0 gap-1 rounded-lg border bg-background p-2 shadow-md">
+                <div className="flex items-center gap-2">
+                  <Input
+                    autoFocus
+                    type="search"
+                    aria-label="搜索工具"
+                    placeholder="搜索工具"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.preventDefault()
+                    }}
+                  />
+                  <Button type="button" size="xs" variant="ghost" onClick={() => allow([])}>
+                    清空
+                  </Button>
+                </div>
+                <div className="grid max-h-52 gap-1 overflow-y-auto">
+                  {options.map((tool) => (
+                    <label
+                      className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 hover:bg-muted has-checked:bg-accent has-checked:text-accent-foreground"
+                      key={tool}
+                    >
+                      <input
+                        className="shrink-0"
+                        type="checkbox"
+                        checked={tools.includes(tool)}
+                        onChange={(e) =>
+                          allow(e.target.checked ? [...tools, tool] : tools.filter((t) => t !== tool))
+                        }
+                      />
+                      <code className="break-all">{tool}</code>
+                    </label>
+                  ))}
+                  {!options.length && <small>没有匹配的工具</small>}
+                </div>
               </div>
             )}
-            <div className="pair">
-              <Field
-                label="换票程序名称"
-                required
-                readOnly={usingSharedFile}
-                value={usingSharedFile ? original?.name : program.name}
-                maxLength={96}
-                placeholder="例如 企业身份换票"
-                onChange={(e) => change({ ...program, name: e.target.value })}
-              />
-              <Field
-                label="文件名"
-                disabled={reading}
-                required
-                value={program.filename}
-                maxLength={128}
-                onChange={(e) => change({ ...program, filename: e.target.value })}
-              />
-            </div>
-            <label className="upload compact">
-              <input
-                type="file"
-                aria-label="上传程序文件"
-                disabled={reading}
-                onChange={(e) => {
-                  void upload(e.target.files?.[0])
-                  e.target.value = ""
-                }}
-              />
-              <Upload />
-              <strong>{reading ? "正在读取…" : "上传程序文件"}</strong>
-              <small>UTF-8 文本</small>
-            </label>
-            {error && <Problem text={error} />}
-            <label className="field">
-              <span>程序内容</span>
-              <textarea
-                className="code"
-                disabled={reading}
-                required
-                spellCheck={false}
-                rows={6}
-                placeholder="粘贴换票程序，请勿包含真实密钥或令牌"
-                value={program.content}
-                onChange={(e) => change({ ...program, content: e.target.value })}
-              />
-            </label>
-            <small>程序随 MCP 服务只读分发。本地仅模拟换票，不运行上传的代码。</small>
-          </>
-        )}
-      </section>
+            <small>至少选择一个工具。服务新增工具后，需在主题中单独授权。</small>
+          </div>
+        </>
+      )}
     </Dialog>
   )
 }

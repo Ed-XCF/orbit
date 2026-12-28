@@ -4,10 +4,8 @@ import io.github.orbit.EngineName;
 import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
-import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.sandbox.SnapshotStore;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -27,30 +25,57 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 class TopicCatalog {
   private final TopicRepository topics;
+  private final io.github.orbit.guardrail.McpRegistry registry;
+
+  @org.springframework.beans.factory.annotation.Value("${ORBIT_SANDBOX_IMAGES}")
+  private List<String> images;
+
+  private void requireImage(String image) {
+    if (image.isBlank() || !images.contains(image))
+      throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
+  }
+
+  void create(String topic, TopicAdministration.Release release) {
+    release.selfCheck();
+    requireImage(release.image());
+    var resources = registry.bind(skill(release.skills()), release.audience(), release.tools());
+    administration.create(
+        topic, release, resources, store(resources), McpGrants.describe(resources, objects));
+  }
+
+  private static TopicResources.Skill skill(String skills) {
+    return new TopicResources.Skill(
+        "default", skills.length() <= 96 ? skills : "默认技能", Map.of("SKILL.md", skills));
+  }
+
   private final SnapshotStore objects;
   private final TopicAdministration administration;
-  private final Guardrails guards;
   private final ExecutionPolicy.Codec policies;
 
   record Draft(@PositiveOrZero Long revision, @NotNull @Valid Configuration configuration) {}
 
   record Revision(@Positive long revision) {}
 
-  record Publication(@Positive long revision, @NotNull Boolean enabled, @NotNull Boolean observe) {}
+  record Publication(@Positive long revision, @NotNull Boolean enabled) {
+    @com.fasterxml.jackson.annotation.JsonSetter("observe")
+    void rejectRetiredMode(Boolean value) {
+      if (Boolean.TRUE.equals(value))
+        throw new IllegalArgumentException("Unsupported publication mode");
+    }
+  }
 
   void save(String topic, Draft change) {
-    change.configuration().selfCheck();
+    requireImage(change.configuration().image());
+    io.github.orbit.guardrail.ResourceValidation.check(change.configuration().resources());
     var before = change.revision() == null ? null : read(topic).configuration();
     administration.save(topic, change, store(change.configuration()), before);
   }
 
   void publish(String topic, Publication publication) {
     var config = draft(topic, publication.revision());
+    requireImage(config.image());
     var resources = config.resources();
-    var rules = guards.current(false);
-    if (!publication.observe()
-        && resources.servers().stream().anyMatch(s -> !rules.allows(s.audience())))
-      throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
+    io.github.orbit.guardrail.ResourceValidation.check(resources);
     var mcp = McpGrants.describe(resources, objects);
     administration.publish(topic, publication, config, store(resources), mcp);
   }
@@ -70,13 +95,12 @@ class TopicCatalog {
       EngineName engine,
       boolean enabled,
       Long activeVersion,
-      Long observeVersion,
       boolean hasDraft,
       long revision) {}
 
-  record Listing(List<Summary> topics) {}
+  record Listing(List<Summary> topics, List<String> images) {}
 
-  record Version(long version, String name, String image, boolean observe, Instant createdAt) {}
+  record Version(long version, String name, String image, boolean draftOnly, Instant createdAt) {}
 
   record View(Summary topic, Configuration configuration, List<Version> versions) {}
 
@@ -88,12 +112,7 @@ class TopicCatalog {
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
       @Positive int maxActive,
-      @Positive @Max(8388608) long maxBytes,
-      @Valid ExecutionPolicy execution) {
-    void selfCheck() {
-      ResourceValidation.check(this);
-    }
-  }
+      @Valid ExecutionPolicy execution) {}
 
   record Stored(
       String name,
@@ -105,21 +124,15 @@ class TopicCatalog {
       String denyInput,
       String denyOutput,
       int maxActive,
-      long maxBytes,
       String executionJson) {
     // Releases created through the original single-skill API have no resource manifest.
     TopicResources legacy() {
-      var skill =
-          new TopicResources.Skill(
-              "default", skills.length() <= 96 ? skills : "默认技能", Map.of("SKILL.md", skills));
-      var server =
-          new TopicResources.Server(audience, audience, "mock://" + audience, List.of("query"), "");
-      return new TopicResources(List.of(skill), List.of(server), List.of());
+      return new TopicResources(List.of(skill(skills)), List.of(), List.of());
     }
   }
 
   Listing list() {
-    return new Listing(topics.catalog());
+    return new Listing(topics.catalog(), images);
   }
 
   View read(String topic) {
@@ -158,7 +171,6 @@ class TopicCatalog {
         r.denyInput(),
         r.denyOutput(),
         r.maxActive(),
-        r.maxBytes(),
         policies.read(r.executionJson()));
   }
 

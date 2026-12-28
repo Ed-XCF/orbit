@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @ConfigurationProperties("orbit")
-@Profile({"local", "simulation"})
+@Profile("runtime")
 public class ServiceCredentials {
   public enum Caller {
     BACKEND,

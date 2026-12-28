@@ -1,11 +1,12 @@
 """Loopback AGS, dsh-agent, Token Helper, identity and MCP doubles for Orbit."""
 
+import demo
+import importlib
 import hashlib
 import hmac
 import json
 import os
 import re
-import secrets
 import shutil
 import tempfile
 import threading
@@ -20,10 +21,8 @@ from urllib.request import Request, urlopen
 from execution import (
     Denied,
     Execution,
-    file_count,
     safe_path,
     safe_segment,
-    total_bytes,
     valid_policy,
 )
 
@@ -43,10 +42,18 @@ customer_demo = os.environ.get("ORBIT_KEFU") == "1"
 if customer_demo:
     import kefu_mcp
 
-mode = os.environ.get("ORBIT_SANDBOX", "mock")
+mode = os.environ["ORBIT_SANDBOX"]
 if mode == "edvabe":
     import edvabe
-elif mode != "mock":
+elif mode == "mock":
+    # Only load a module selected by the operator in the local fixture directory.
+    # MCP uploads are compared to it as data and never imported.
+    source = demo.PROGRAM["filename"]
+    if not re.fullmatch(r"[a-zA-Z_]\w*\.py", source):
+        raise ValueError("Expected a local Python module")
+    trusted_program = importlib.import_module("fixtures." + Path(source).stem)
+    trusted_source = Path(trusted_program.__file__).read_bytes()
+else:
     raise ValueError("Unknown ORBIT_SANDBOX")
 
 
@@ -80,12 +87,8 @@ def run_agent(folder, path, session):
             history = json.loads(files["history/messages.json"])
             history.append({"input": prompt, "output": "".join(job["fragments"])})
             files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
-            if total_bytes(files) > session["max_bytes"]:
-                job["result"] = "FAILED"
-            else:
-                # Stage once. Orbit retries the manifest in SAVING on transfer errors.
-                write(folder / "pending.json", files)
-                job["result"] = "COMPLETED"
+            write(folder / "pending.json", files)
+            job["result"] = "COMPLETED"
         write(path, job)
 
 
@@ -142,6 +145,18 @@ def install_resources(folder, resources):
 
 
 def exchange(folder, session, run):
+    audience = session["audience"]
+    server = next((s for s in session["servers"] if s["audience"] == audience), None)
+    if not server or not server.get("helper"):
+        raise PermissionError("Missing exchange program")
+    path = folder / "resources/mcp"
+    binding = read(path / "config.json")["helpers"].get(server["helper"])
+    if not binding or (path / binding).read_bytes() != trusted_source:
+        raise PermissionError("Untrusted exchange program")
+    configured = demo.services(os.environ["ORBIT_AGENT_URL"]).get(audience)
+    if not configured or server["endpoint"] != configured["endpoint"]:
+        raise PermissionError("Unknown service")
+
     box = read(folder / "ready.json")["sandbox_id"]
     claim = {
         "sandbox_id": box,
@@ -150,6 +165,12 @@ def exchange(folder, session, run):
         "user_id": session["user_id"],
         "audience": session["audience"],
     }
+    ticket = trusted_program.exchange(verify, claim)
+    (ROOT / ("issued-" + run)).touch()
+    return ticket
+
+
+def verify(claim):
     req = Request(
         ORBIT + "/internal/verify",
         json.dumps(claim).encode(),
@@ -158,14 +179,11 @@ def exchange(folder, session, run):
     for _ in range(30):
         try:
             with urlopen(req, timeout=2) as response:
-                if json.load(response)["allowed"]:
-                    (ROOT / ("issued-" + run)).touch()
-                    return (secrets.token_hex(20), time.monotonic() + 5, claim)
-                break
+                return json.load(response)["allowed"]
         except HTTPError as error:
             if error.code != 409:
                 break
-            (ROOT / ("deferred-" + run)).touch()
+            (ROOT / ("deferred-" + claim["run_id"])).touch()
             time.sleep(0.1)
     raise PermissionError()
 
@@ -179,7 +197,7 @@ def mcp(ticket, audience):
         or not audience
     ):
         raise PermissionError()
-    return "6222020000001234"
+    return demo.CONFIG["account"]
 
 
 def execute(folder, run_id):
@@ -191,7 +209,7 @@ def execute(folder, run_id):
             if not path.exists() or read(path)["result"] != "RUNNING":
                 return
             time.sleep(0.05)
-        if customer_demo and session["topic_id"] == "kefu":
+        if customer_demo and session["topic_id"] == kefu_mcp.CUSTOMER["TOPIC"]["id"]:
             prompt = read(path)["input"]
             files = read(folder / "files.json")
             history = json.loads(files["history/messages.json"])
@@ -209,7 +227,6 @@ def execute(folder, run_id):
                     return
                 history.append({"input": prompt, "output": reply})
                 files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
-                execution.usage("STORAGE", total_bytes(files))
                 write(folder / "files.json", files)
                 job.update(
                     result="COMPLETED", fragments=[reply], probes=execution.probes
@@ -264,15 +281,13 @@ def execute(folder, run_id):
                 return
             job = read(path)
             if job["result"] == "RUNNING":
-                job["result"] = "FAILED"
                 if isinstance(error, Denied):
-                    action = session["execution"]["violation_action"]
+                    # Do not resume work. Orbit cancels and confirms the terminal state.
                     job.update(
                         denied=True, violation=error.operation, probes=execution.probes
                     )
-                    if action == "STOP":
-                        # Freeze until Orbit cancels this run and reads back its terminal state.
-                        job["result"] = "RUNNING"
+                else:
+                    job["result"] = "FAILED"
                 write(path, job)
 
 
@@ -291,6 +306,8 @@ class Cloud(BaseHTTPRequestHandler):
     def handle_api(self):
         if self.path == "/health":
             return self.reply(200, {})
+        if self.command == "POST" and self.path.startswith("/mcp/"):
+            return demo.discovery(self)
         url = urlsplit(self.path)
         control = url.path.rsplit("/", 1)[-1] in (
             "manifest",
@@ -341,29 +358,18 @@ class Cloud(BaseHTTPRequestHandler):
             resources = data.get("resources")
             if not valid_policy(spec.get("execution")):
                 return self.reply(422, {})
-            if spec["sandbox_id"] != box or spec["image"] not in (
-                "finance-v1",
-                "contracts-v1",
-            ):
+            if spec["sandbox_id"] != box or spec["image"] not in demo.IMAGES:
                 return self.reply(403, {})
-            if resources is None:
-                if (spec["image"], spec["audience"]) not in (
-                    ("finance-v1", "invoice-mcp"),
-                    ("contracts-v1", "contract-mcp"),
-                ) or not data["skills"]:
-                    return self.reply(403, {})
-                servers = [{"audience": spec["audience"], "tools": ["query"]}]
-            else:
+            if resources is None and not session_file.exists():
+                return self.reply(422, {})
+            if resources is not None:
                 servers = resources["servers"]
                 if spec["audience"] != ",".join(s["audience"] for s in servers):
                     return self.reply(403, {})
             if not session_file.exists():
                 files = data["files"]
-                if (
-                    "history/messages.json" not in files
-                    or any(not safe_path(key) for key in files)
-                    or file_count(files) > spec["execution"]["max_files"]
-                    or total_bytes(files) > spec["max_bytes"]
+                if "history/messages.json" not in files or any(
+                    not safe_path(key) for key in files
                 ):
                     return self.reply(422, {})
                 folder.mkdir(exist_ok=True)
@@ -504,6 +510,9 @@ class Cloud(BaseHTTPRequestHandler):
                 write(path, job)
         elif not job:
             return self.reply(404, {"code": "run_not_accepted"})
+        if submit and (ROOT / "slow-receipt").exists():
+            (ROOT / "slow-receipt").unlink()
+            time.sleep(0.15)
         if submit and (ROOT / "drop-receipt").exists():
             (ROOT / "drop-receipt").unlink()
             self.close_connection = True

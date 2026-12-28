@@ -102,14 +102,7 @@ class Maintenance {
         bindings.clear(box);
         audit.append(
             new AuditLog.Context(
-                s.topicId(),
-                s.userId(),
-                session,
-                null,
-                box,
-                s.bindingVersion(),
-                s.guardVersion(),
-                null),
+                s.topicId(), s.userId(), session, null, box, s.bindingVersion(), null),
             "ORBIT",
             "SANDBOX_DESTROY",
             "SUCCESS",

@@ -42,6 +42,24 @@ class SnapshotStoreTests {
         List.of());
   }
 
+  @Test
+  void restoresPriorSnapshotsWithoutQuotaSamples() throws Exception {
+    var metadata = new JsonMapper().valueToTree(snapshot(null, Map.of()));
+    ((tools.jackson.databind.node.ObjectNode) metadata)
+        .putArray("probes")
+        .addObject()
+        .put("operation", "CPU")
+        .put("amount", 1);
+    var key =
+        store.saveObject(
+            Map.of(
+                "metadata",
+                metadata,
+                "entries",
+                Map.of("history/messages.json", store.saveObject(List.of()))));
+    assertThat(store.read(key, "s_one").probes()).isEmpty();
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {

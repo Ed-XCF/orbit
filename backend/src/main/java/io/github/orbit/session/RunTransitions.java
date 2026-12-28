@@ -1,6 +1,5 @@
 package io.github.orbit.session;
 
-import io.github.orbit.EngineName;
 import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.sandbox.Engine;
 import io.github.orbit.sandbox.SnapshotStore;
@@ -15,7 +14,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-@Profile({"local", "simulation"})
+@Profile("runtime")
 @Service
 @RequiredArgsConstructor
 class RunTransitions {
@@ -46,11 +45,10 @@ class RunTransitions {
     sessions.check(
         run,
         run.policyVersion(),
-        run.guardVersion(),
         "EXECUTION_CHECK",
         "DENIED",
         Run.Rule.ACCESS,
-        Map.of("phase", "REVALIDATE", "mode", "ENFORCE"));
+        Map.of("phase", "REVALIDATE"));
   }
 
   private ExecutionAccess.Decision permitted(SessionService.Session session, Run run) {
@@ -84,9 +82,7 @@ class RunTransitions {
     String box = session.sandboxId();
     if (box != null
         && session.bindingVersion() != null
-        && (session.bindingVersion() != run.policyVersion()
-            || !Objects.equals(session.guardVersion(), run.guardVersion()))
-        && session.engine() != EngineName.SIMULATOR) {
+        && session.bindingVersion() != run.policyVersion()) {
       bindings.block(session.sessionId());
       bindings.releasing(box);
       return;
@@ -94,9 +90,8 @@ class RunTransitions {
     if (box == null) {
       box = session.binding();
       long memoryVersion = topics.memoryVersion(session.topicId(), session.userId());
-      bindings.bind(run.sessionId(), box, run.policyVersion(), run.guardVersion(), memoryVersion);
-      bindings.createBinding(
-          run.sessionId(), box, run.policyVersion(), run.guardVersion(), decision.pinned().image());
+      bindings.bind(run.sessionId(), box, run.policyVersion(), memoryVersion);
+      bindings.createBinding(run.sessionId(), box, run.policyVersion(), decision.pinned().image());
     }
     recovered(run);
     runs.prepare(run.runId(), box);
@@ -138,9 +133,7 @@ class RunTransitions {
         s.userId(),
         s.topicId(),
         s.bindingVersion(),
-        s.guardVersion(),
         s.memoryVersion(),
-        decision.maxBytes(),
         decision.execution(),
         s.agentSessionId() != null,
         s.snapshotId() != null,
@@ -148,7 +141,7 @@ class RunTransitions {
         p.skills(),
         p.audience(),
         p.resourcesId(),
-        memory.available(s, decision.current(), decision.rules()),
+        memory.available(s, decision.current()),
         files);
   }
 
@@ -175,8 +168,6 @@ class RunTransitions {
       sessions.record(run, "SANDBOX_CREATE", "SUCCESS", Map.of());
       if (session.snapshotId() != null) {
         sessions.record(run, "SNAPSHOT_RESTORE", "SUCCESS", Map.of());
-        sessions.record(run, "SANDBOX_RESUME", "SUCCESS", Map.of());
-        sessions.record(run, "SESSION_RESUME", "SUCCESS", Map.of());
       }
       sessions.record(run, "SANDBOX_INIT", "SUCCESS", Map.of());
       if (loadedMemory)
@@ -222,17 +213,13 @@ class RunTransitions {
   }
 
   record Review(
-      Guardrails.Rules rules,
       Optional<Policy> policy,
-      boolean observedTopic,
-      boolean observedGlobal,
       Run.Rule reason,
       Run.Delivery delivery,
       String visible,
       String metadata) {}
 
   Review inspect(Run run, SessionService.Session session, SnapshotStore.Snapshot snapshot) {
-    var rules = guards.current(false);
     var policy = topics.lookup(session.topicId(), false);
     String output = snapshot.output();
     Run.Rule reason = null;
@@ -240,7 +227,6 @@ class RunTransitions {
     else if (policy.isEmpty()) reason = Run.Rule.ACCESS;
     else if (guards.reject(output)) reason = Run.Rule.CREDENTIAL;
     else if (policy.get().blocked(output)) reason = Run.Rule.TOPIC;
-    else if (rules.deniesOutput(output)) reason = Run.Rule.GLOBAL;
     boolean blocked = reason != null;
     String visible = guards.display(output, blocked);
     var delivery =
@@ -251,17 +237,9 @@ class RunTransitions {
                 : visible.equals(output) ? Run.Delivery.AVAILABLE : Run.Delivery.REDACTED;
     String metadata =
         run.engineResult() == Engine.Result.COMPLETED && policy.isPresent()
-            ? artifacts.describe(snapshot.files(), policy.get(), rules, blocked)
+            ? artifacts.describe(snapshot.files(), policy.get(), blocked)
             : null;
-    return new Review(
-        rules,
-        policy,
-        policy.filter(p -> p.observesOutput(output)).isPresent(),
-        rules.observesOutput(output),
-        reason,
-        delivery,
-        visible,
-        metadata);
+    return new Review(policy, reason, delivery, visible, metadata);
   }
 
   @Transactional(rollbackFor = Exception.class)
@@ -269,35 +247,11 @@ class RunTransitions {
     var session = sessions.session(run.sessionId(), true);
     if (!run.matches(session) || !sessions.find(run.runId(), true).equals(run)) return;
     var policy = topics.lookup(session.topicId(), true);
-    var rules = guards.current(true);
     // Recheck the exact policy snapshot under lock. On change the next poll
     // evaluates the uploaded manifest again without re-running the instruction.
-    if (!review.rules().equals(rules) || !review.policy().equals(policy)) return;
+    if (!review.policy().equals(policy)) return;
     long version = policy.map(Policy::policyVersion).orElse(run.policyVersion());
-    policy.ifPresent(
-        current ->
-            executionAudit.observe(
-                run, session.topicId(), current, rules, upload.snapshot().probes()));
-    if (review.observedTopic()) {
-      long candidate = policy.orElseThrow().observeVersion();
-      sessions.check(
-          run,
-          candidate,
-          rules.version(),
-          "OUTPUT_CHECK",
-          "OBSERVED",
-          Run.Rule.TOPIC,
-          SessionService.observation("TOPIC", candidate, review.delivery()));
-    }
-    if (review.observedGlobal())
-      sessions.check(
-          run,
-          version,
-          rules.observeVersion(),
-          "OUTPUT_CHECK",
-          "OBSERVED",
-          Run.Rule.GLOBAL,
-          SessionService.observation("GLOBAL", rules.observeVersion(), review.delivery()));
+    executionAudit.record(run, upload.snapshot().probes());
     int next = runs.cursor(run.runId()) + 1;
     if (review.delivery() != Run.Delivery.NONE) {
       sessions.event(run.runId(), next++, Run.Kind.MESSAGE_DELTA, review.visible());
@@ -310,16 +264,15 @@ class RunTransitions {
       sessions.check(
           run,
           version,
-          rules.version(),
           "OUTPUT_CHECK",
           result,
           review.delivery() == Run.Delivery.REDACTED ? Run.Rule.ACCOUNT : review.reason(),
-          Map.of("mode", "ENFORCE"));
+          Map.of());
     }
     bindings.ready(run.sandboxId());
     if (review.metadata() != null) {
       runs.register(run.runId(), review.metadata());
-      var c = sessions.context(session, run).versions(version, rules.version());
+      var c = sessions.context(session, run).versions(version);
       for (var entry : runs.artifacts(run.runId()))
         audit.append(
             c,

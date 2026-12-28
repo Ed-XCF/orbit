@@ -16,6 +16,7 @@ import org.springframework.web.client.RestClientException;
 class TicketVerifier {
   private final SessionService sessions;
   private final Engine engine;
+  private final RunTransitions transitions;
 
   private final AuditLog audit;
 
@@ -24,6 +25,9 @@ class TicketVerifier {
   }
 
   void verify(IdentityController.Claim claim) {
+    // The first tool call may arrive before submit returns. Use the same start
+    // receipt and conditional transition as the worker, never submit again.
+    sessions.pendingStart(claim).ifPresent(this::confirmStart);
     // Do not attribute unchecked identity claims to any business user.
     var c =
         new AuditLog.Context(
@@ -33,9 +37,8 @@ class TicketVerifier {
             identifier(claim.runId()),
             identifier(claim.sandboxId()),
             null,
-            null,
             null);
-    audit.append(c, "IDENTITY", "TICKET_VERIFY", "OBSERVED", null, Map.of("phase", "REQUEST"));
+    audit.append(c, "IDENTITY", "TICKET_VERIFY", "REQUESTED", null, Map.of("phase", "REQUEST"));
     try {
       verifyBinding(claim);
     } catch (RuntimeException e) {
@@ -52,6 +55,21 @@ class TicketVerifier {
           Map.of("phase", "DECISION"));
       throw e;
     }
+  }
+
+  private void confirmStart(Run run) {
+    var command =
+        new Engine.Command(run.sandboxId(), run.sessionId(), run.runId(), run.inputText());
+    java.util.Optional<Engine.Report> receipt;
+    try {
+      receipt = engine.query(command, run.internalCursor());
+    } catch (RestClientException | Engine.InvalidResponse | Engine.ExecutionUnknown unavailable) {
+      // Leave PREPARING untouched. The normal claim check returns a retryable conflict.
+      return;
+    }
+    receipt
+        .filter(r -> r.started() && !r.denied() && r.result() == Engine.Result.RUNNING)
+        .ifPresent(r -> transitions.acknowledge(run, r));
   }
 
   private void verifyBinding(IdentityController.Claim claim) {

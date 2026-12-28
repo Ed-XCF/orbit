@@ -7,7 +7,7 @@ An enterprise-grade AI agent platform for session management, task orchestration
 
 ## 管理控制台
 
-控制台位于 `admin/`，使用 React、TypeScript 和 Vite，静态资源随 Orbit 的 JAR 和镜像一起交付，运行时无需 CDN 或单独的 Node 服务。当前只在 `local` 配置开放。
+控制台位于 `admin/`，使用 React、TypeScript 和 Vite。界面优先复用 `admin/src/components/ui/` 下的 shadcn/ui 组件，布局与响应式样式使用 Tailwind CSS 4，主题映射见 `admin/src/styles.css`。静态资源随 Orbit 的 JAR 和镜像一起交付，运行时无需 CDN 或单独的 Node 服务。当前只在 `local` 配置开放。
 
 ### 本地预览
 
@@ -22,42 +22,50 @@ python3 local/preview.py
 
 打开 [管理控制台](http://127.0.0.1:18080/admin/)，输入启动时显示的令牌文件中的值。macOS 可另开终端执行 `pbcopy < ~/.orbit/preview/admin-token`。令牌只在页面内存中保留，刷新后需要重新登录。请勿通过 URL、日志或代码传递令牌。
 
-预览服务绑定本机 18080 和 18082 端口，使用独立 schema，首次启动通过管理接口建立“财务分析”示例。按 Ctrl+C 停止。再次启动沿用同一数据库和私有目录，目录默认是 `~/.orbit/preview`，可用 `ORBIT_PREVIEW_ROOT` 指定。开发时可另开终端执行 `ORBIT_URL=http://127.0.0.1:18080 npm --prefix admin run dev`。
+预览服务绑定本机 18080 和 18082 端口，使用独立 schema，首次启动读取 `local/fixtures/` 并通过管理接口建立财务和合同示例。按 Ctrl+C 停止。再次启动沿用同一数据库和私有目录，目录默认是 `~/.orbit/preview`，可用 `ORBIT_PREVIEW_ROOT` 指定。开发时可另开终端执行 `ORBIT_URL=http://127.0.0.1:18080 npm --prefix admin run dev`。
 
 ### 客服演示
 
 按本地预览步骤准备数据库和 JAR，使用 `python3 local/preview.py --kefu` 启动。打开 [小满商店](http://127.0.0.1:18081/)，输入“查物流”，再发“A1001”，接着问“能退款吗”。也可以查询 A1002 的退款进度。订单均为虚构数据，所有工具只读。
 
-首次启动会在本地预览环境为全局策略添加 `kefu-mcp` 目标，保留原策略其他配置，并为 `kefu` 发布带有订单、物流和退款工具的版本。已有草稿或主题已停用时会停止初始化。可在管理控制台查看绑定和历史版本。
+首次启动会在本地预览环境注册 `kefu-mcp` 服务，并为 `kefu` 发布带有订单、物流和退款工具的版本。已有草稿或主题已停用时会停止初始化。可在管理控制台查看绑定和历史版本。
 
-业务服务在 18081 接受消息，按浏览器 Cookie 区分模拟访客，代表访客向 Orbit 创建会话、提交任务并转发 SSE。服务凭据只在后端使用。Mock 引擎按关键词和历史选择工具，通过 Orbit 身份核验后，使用短期票据请求 `http://127.0.0.1:18083/mcp`。该地址仅对应本地 `mock://kefu-mcp`。此演示不调用外部模型、Edvabe 或真实电商系统。
+业务服务在 18081 接受消息，按浏览器 Cookie 区分模拟访客，代表访客向 Orbit 创建会话、提交任务并转发 SSE。服务凭据只在后端使用。Mock 引擎按关键词和历史选择工具，通过 Orbit 身份核验后，使用短期票据请求 `http://127.0.0.1:18083/mcp`。此演示不调用外部模型、Edvabe 或真实电商系统。
 
 运行中的演示可用 `python3 local/kefu_check.py` 验证多轮查询，用 `node admin/test/kefu.mjs` 验证桌面和移动端聊天。按 Ctrl+C 停止本次预览。
 
 ### 配置主题
 
 1. 在「主题管理」创建主题，填写名称、稳定的主题 ID 和描述。主题默认未启用。
-2. 在「资源配置」导入 Skill 目录或直接填写 SKILL.md。选择「添加资源 → MCP 服务」，填写目标、地址和允许调用的工具。在同一页「服务认证 → 换票程序」中使用内置模拟换票、新建并上传脚本，或复用已有程序。修改共享脚本时，当前服务会得到独立副本。删除服务或解除绑定时，仅在没有其他服务引用时清理原程序。
-3. 在「运行设置」选择本地批准的沙箱镜像、并发和存储上限。在「主题护栏」设置输入和输出拦截词，查看、测试或收紧执行护栏。引擎固定为 dsh-agent，用户记忆按主题和用户自动管理。
-4. 资源与设置按主题共享草稿。检查「发布版本」中的变更范围后发布，或仅观察护栏。打开「版本记录」查看历史文件，恢复成草稿或切换生效版本。可在「全局护栏」新建策略、样本测试、观察、启用和回滚。
+2. 在侧栏「MCP 服务」填写唯一的 Audience 和服务地址，点击「获取工具清单」，然后上传换票程序或选择已有程序。修改共享程序会生成独立副本。在主题「资源配置」导入 Skill 或填写 SKILL.md，通过「添加资源 → MCP 服务」选择已注册的服务，在下拉框中搜索并勾选工具。
+3. 在「运行设置」选择本地批准的沙箱镜像和并发上限。在「主题护栏」设置输入和输出拦截词，查看、测试或收紧执行护栏。引擎固定为 dsh-agent，用户记忆按主题和用户自动管理。
+4. 资源与设置按主题共享草稿。检查「发布版本」中的变更范围后发布，首次发布自动启用主题，后续发布保留启用状态。打开「版本记录」查看历史文件，恢复成草稿或切换生效版本。在侧栏「并发上限」单独管理全局、每用户和每主题的并发上限。保存后对新任务生效。
 5. 发布并启用主题后，由业务系统决定向哪些用户提供服务。首次请求即可创建会话，无需在 Orbit 登记用户。停用期间不能发起业务请求、订阅事件或下载文件，历史数据保留。
 
-本地资源包支持 UTF-8 文本，含脚本与嵌套目录，每个 Skill 最多 256 个文件，主题文件合计不超过 8 MiB。请勿上传真实密钥。模拟器按授权范围分发只读文件，换票由内置模拟实现，不执行上传的程序，也不访问填写的 HTTPS 服务。可用模拟指令 `调用工具 invoice-mcp query` 验证工具授权。
+本地资源包支持 UTF-8 文本，含脚本与嵌套目录，每个 Skill 最多 256 个文件，主题文件合计不超过 8 MiB。请勿上传真实密钥。Orbit 按授权范围分发只读文件，服务地址、授权工具和换票程序均必填。可用模拟指令 `调用工具 invoice-mcp query` 验证工具授权。
+
+### 维护 MCP 服务
+
+- 在 `ORBIT_MCP_DISCOVERY_ENDPOINTS` 中列出允许发现的完整 HTTPS 地址，用逗号分隔。本机服务也可使用 `http://127.0.0.1`。地址不允许携带凭证、查询参数或片段。Orbit 向指定服务发送初始化请求和分页 `tools/list`，不发送管理员凭据、不执行工具、不跟随重定向。服务需支持 MCP 2025-06-18 的 HTTP JSON 响应，当前不支持需要认证或仅提供 SSE 的工具发现。
+- 工具清单只读，修改地址后须重新获取。服务未配置或不可达时，控制台不会生成示例工具。
+- 注册与授权分开。目录更新不会改写历史版本。主题通过「查看变更 → 同步到草稿」确认变更，自动取消已撤下的工具，不自动授权新工具。发布前再次核对绑定。撤销服务权限时，在相关主题移除服务并发布。需要立即暂停时先停用相关主题。
+- 本地演示使用 [服务与主题配置](local/fixtures/mcp.json) 和 [测试换票程序](local/fixtures/exchange.py)。本地引擎只加载部署者配置在 `local/fixtures/` 中的可信 Python 文件。绑定文件的内容须与该文件一致，不直接运行控制台上传的代码。程序通过 `exchange(verify, claim)` 调用身份核验，成功后返回五秒有效的演示票据。这个接口仅用于本地演示。
+- 已使用旧配置的环境需在服务目录补齐地址和换票程序，重新获取工具，再同步并发布相关主题。
 
 ### 试用执行护栏
 
-1. 在「全局护栏 → 新建策略」填写出站域名、工作目录权限、CPU、内存、进程数、文件数和违规处理。存储上限包含引擎历史。保存策略后可用「测试执行护栏」验证样本，再观察或启用该版本。
-2. 在主题的「主题护栏 → 编辑执行护栏」取消「沿用全局执行护栏」，选择只读并保存草稿。页面按当前全局版本预览可用权限。出站域名取交集，资源上限取较小值，工作目录和违规处理取更严格的设置。MCP 服务按全局允许的目标和主题内的工具授权单独控制。
-3. 在「测试执行护栏」分别测试读取和写入 `worktree/report.txt`。只读时允许读取，拒绝写入。选择「调用 MCP 服务」，填写目标和工具名可验证工具授权。样本测试不创建任务。发布后可通过业务接口发送 `读取文件 worktree/report.txt`、`写入文件 worktree/report.txt`、`访问域名 reports.example.com` 或 `模拟用量 CPU 3` 验证本地沙箱。用量类型还支持 `MEMORY`（MiB）、`PROCESSES`、`FILES` 和 `STORAGE`（字节）。
-4. 观察版本只记录命中，生效版本继续执行。在主题护栏或全局策略的「观察结果」中查看候选版本的规则、预期动作和累计任务数。同一任务每类规则只计一次，归档后仍保留统计。模拟违规操作被拒绝时，当前任务失败。选择「拒绝并停止任务」时，沙箱先冻结任务，Orbit 请求取消并核实结果。新版本收紧既有授权时，Orbit 停止对应的在途任务。真实 AGS 的网络、挂载和资源隔离仍需联调。
+1. 在「主题护栏 → 编辑执行护栏」填写允许额外访问的出站域名，将工作目录权限设为只读并保存草稿。CPU、内存、进程、文件数和存储配额由沙箱平台管理。
+2. 在「资源配置」中选择 MCP 服务并勾选允许调用的工具。服务授权独立于额外出站域名。
+3. 在「测试执行护栏」分别测试读取和写入 `worktree/report.txt`。只读时允许读取，拒绝写入。选择「调用 MCP 服务」，填写目标和工具名可验证工具授权。此操作不创建任务。发布后可通过业务接口发送 `读取文件 worktree/report.txt`、`写入文件 worktree/report.txt`、`访问域名 reports.example.com` 验证本地沙箱。
+4. 执行违规时，沙箱拒绝操作并冻结当前任务，Orbit 请求取消并核实终态。新版本收紧既有授权时，Orbit 停止对应的在途任务。真实 AGS 的网络、挂载和资源隔离仍需联调。
 
 ### 查看审计
 
-控制台「审计中心」默认按任务显示最近的匹配事件，展开查看时间线。「事件视图」也包含配置变更、无任务的输入拒绝和身份核验。可按本地时间、主题、用户、请求、会话、任务、沙箱、执行方、动作和结果筛选。管理员令牌只能确认管理身份类别。
+控制台「审计中心」提供「任务审计」「配置审计」。任务按 Run 展示执行结果。创建 Run 前被输入护栏拒绝的提交逐条显示「输入拦截」，可按请求编号或会话查询，不记录输入原文。配置按管理请求合并同一次提交的多项变更。筛选后展开仍可查看该组完整时间线。可按本地时间、主题、用户、请求、会话、任务、沙箱、执行方、动作和结果筛选。管理员令牌只能确认管理身份类别。
 
-企业后端沿用服务令牌和 `X-User-Id`。调用 `GET /runs/{runId}/audit` 查看自己的任务，或用响应头里的请求编号调用 `GET /audit?requestId=...` 查询拒绝记录。传入的 `X-Request-ID` 只接受 1–128 位英文字母、数字及 `_.:-`，其他值由 Orbit 生成 UUID 替换。编号只用于关联。每页最多 100 条，事件编号 `event_id` 是公开标识，使用 `next_cursor` 作为下次请求的 `cursor`。管理端 `GET /admin/audit` 按记录编号倒序，传 `tasks=true` 按任务分组。
+企业后端沿用服务令牌和 `X-User-Id`。调用 `GET /runs/{runId}/audit` 查看自己的任务，或用响应头里的请求编号调用 `GET /audit?requestId=...` 查询拒绝记录。传入的 `X-Request-ID` 只接受 1–128 位英文字母、数字及 `_.:-`，其他值由 Orbit 生成 UUID 替换。编号只用于关联。每页最多 100 条，事件编号 `event_id` 是公开标识，使用 `next_cursor` 作为下次请求的 `cursor`。管理端 `GET /admin/audit` 按记录编号倒序，传 `view=TASK` 或 `view=CONFIG` 分组。展开时带上对应的 `runId` 或 `requestId` 和 `expand=true`。配置请求复用同一编号会合并显示，请为每次调用使用独立请求编号。
 
-本地客服演示运行后执行 `python3 local/kefu_check.py`，再按主题 `kefu` 查看换票身份核验和模拟沙箱报告。核验通过不能证明票据已签发或 MCP 调用成功。没有沙箱报告时显示「未收到执行证据」。输出交付仅表示服务侧的处理结果。
+本地客服演示运行后执行 `python3 local/kefu_check.py`，再按主题 `kefu` 查看换票身份核验和模拟沙箱报告。核验通过不能证明票据已签发或 MCP 调用成功。没有沙箱报告时显示「未收到执行证据」。输出交付仅表示服务侧的处理结果。执行检查按网络访问、文件读取、文件写入和 MCP 工具授权区分。新版 MCP 授权记录展示目标服务与工具名。输出在生成时检查一次，SSE、历史事件和文件沿用已保存的交付决定，后续规则变更不追溯历史内容。每次读取仍校验会话归属与主题启用状态。
 
 ## 后端
 
@@ -69,11 +77,11 @@ python3 local/preview.py
 |---|---|
 | `topic` | 主题、资源版本、用户记忆 |
 | `session` | 会话、Run、幂等受理、绑定记录、事件交付 |
-| `audit` | 统一审计、权限范围查询、观察命中统计 |
+| `audit` | 统一审计、权限范围查询 |
 | `sandbox` | AGS 实例操作、引擎通信、文件快照与恢复 |
-| `guardrail` | 全局规则、输入输出检查与执行约束 |
+| `guardrail` | 凭证检查、MCP 目录与执行约束 |
 
-各模块以 `package-info.java` 声明，当前由 session 编排 topic、sandbox、guardrail。topic 通过 sandbox 的对象存储接口暂存资源，并读取 guardrail 的全局授权。新增调用时按需声明，禁止循环依赖。
+各模块以 `package-info.java` 声明，当前由 session 编排 topic、sandbox、guardrail。topic 通过 sandbox 的对象存储接口暂存资源，并通过 guardrail 核验注册服务与工具清单。新增调用时按需声明，禁止循环依赖。
 共享技术件平铺根包。本地联调使用 local 配置。
 
 ### 构建和运行
@@ -159,7 +167,7 @@ python3 local/check.py
 需要保留环境时，在空库按顺序执行以下命令。先确保 psql 与 JDBC 指向同一数据库。
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/006_execution.sql -f sql/007_audit.sql -f sql/local.sql
+psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/006_execution.sql -f sql/007_audit.sql -f sql/008_enforced_policies.sql -f sql/009_mcp.sql -f sql/010_topic_guardrails.sql
 export SPRING_PROFILES_ACTIVE=local SERVER_ADDRESS=127.0.0.1
 export ORBIT_OBJECT_ROOT="$(mktemp -d)" ORBIT_MOCK_ROOT="$(mktemp -d)"
 export ORBIT_SERVICE_TOKEN="$(openssl rand -hex 32)"
@@ -168,19 +176,28 @@ export ORBIT_PLATFORM_TOKEN="$(openssl rand -hex 32)"
 export ORBIT_AGENT_TOKEN="$(openssl rand -hex 32)"
 export ORBIT_IDENTITY_TOKEN="$(openssl rand -hex 32)"
 export ORBIT_URL=http://127.0.0.1:8080
+export ORBIT_PLATFORM_URL=http://127.0.0.1:18982 ORBIT_SANDBOX=mock
+export ORBIT_AGENT_URL="$ORBIT_PLATFORM_URL"
+export ORBIT_SANDBOX_IMAGES="$(PYTHONPATH=local python3 -c 'import demo; print(",".join(demo.IMAGES))')"
+export ORBIT_MCP_DISCOVERY_ENDPOINTS="$ORBIT_AGENT_URL/mcp/invoice,$ORBIT_AGENT_URL/mcp/contract"
 python3 local/cloud.py &
 mock_pid=$!
-java -jar backend/target/orbit-0.0.1-SNAPSHOT.jar
+java -jar backend/target/orbit-0.0.1-SNAPSHOT.jar &
+orbit_pid=$!
+# 首次启动需要示例数据时执行。等待健康检查成功后再初始化。
+until curl -fs "$ORBIT_URL/actuator/health" >/dev/null; do kill -0 "$orbit_pid" || exit 1; sleep 1; done
+python3 local/demo.py
+wait "$orbit_pid"
 kill "$mock_pid"
 ```
 
-重启时沿用目录和凭证。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。已有 001 表的空业务环境顺序执行 002、003、004、006、007 和 local。已有 003 及业务数据的环境先执行一次 `sql/004_admin.sql`。Spring Modulith 自动管理本地事件日志表。请勿在已有模拟数据的库混用两套种子脚本。
+重启时沿用目录和凭证，跳过示例初始化。沙箱镜像由 `ORBIT_SANDBOX_IMAGES` 指定，多个镜像用逗号分隔。控制台从服务端获取镜像列表。多实例共享数据库、支持硬链接的私有对象目录和同一个模拟服务。Spring Modulith 自动管理本地事件日志表。
 
 旧库升级前，先确认业务系统已接管用户访问控制。停止旧实例，备份原有授权表，在对应的 Orbit schema 执行 [升级脚本](sql/005_business_users.sql) 清理旧表。新建库无需执行该脚本。主题、草稿、会话、任务和记忆不受影响。
 
-已有管理控制台的库请先停写并备份数据库及对象目录，配置上述数据库环境变量，在仓库根目录执行 `python3 local/migrate_audit.py public "$ORBIT_OBJECT_ROOT"`，将 public 换成实际 schema。预览服务重启时自动执行同一升级。脚本补齐 006，校验独立审计对象和旧事件包的 SHA-256、编号与归属，再事务执行 [007](sql/007_audit.sql)。对象缺失或不匹配时先恢复原对象再重试。旧对象保留供事件回放，已升级库无需重跑 006。可用 `python3 local/audit_migration_check.py` 在临时 schema 验证升级。
+已有管理控制台的库请先停写并备份数据库及对象目录，配置上述数据库环境变量，在仓库根目录执行 `python3 local/migrate_audit.py public "$ORBIT_OBJECT_ROOT"`，将 public 换成实际 schema。预览服务重启时自动执行同一升级。脚本补齐 006，校验独立审计对象和旧事件包的 SHA-256、编号与归属，依次执行 [007](sql/007_audit.sql)、[008](sql/008_enforced_policies.sql)、[009](sql/009_mcp.sql) 和 [010](sql/010_topic_guardrails.sql)。009 增加全局服务目录。升级脚本从生效主题的资源快照合并已注册服务，遇到同一标识对应不同地址或认证程序时中止并提示冲突。008 保持当前生效版本，原观察版主题仅供查看或恢复为草稿，需重新发布才能生效。对象缺失或不匹配时先恢复原对象再重试。旧对象保留供事件回放，已升级库无需重跑 006。可用 `python3 local/audit_migration_check.py` 在临时 schema 验证升级。
 
-旧主题沿用全局策略，旧全局版本默认禁止额外出站，工作目录可读写，最多 2 核、2048 MiB、128 个进程、999 个工作文件，违规时拒绝操作。原有并发与存储上限保留。
+升级前请检查各主题的拦截词、出站域名、工作目录权限与 MCP 授权。010 保留生效的三项并发上限、MCP 目录和历史审计，删除全局护栏版本。原全局限制不会复制到主题。未配置执行护栏的主题默认禁止额外出站，工作目录可读写。
 
 企业后端携带 `Authorization: Bearer <ORBIT_SERVICE_TOKEN>`，将当前登录用户的稳定编号写入 `X-User-Id`，覆盖终端传入的同名头。下面以 `alice` 为例，也可使用新的用户编号。Orbit 校验服务凭证和主题状态，按用户隔离会话、文件和记忆。
 
@@ -200,22 +217,21 @@ kill "$mock_pid"
 | `GET /admin/topics`、`GET /admin/topics/{topic}` | 管理目录、版本列表、草稿或当前配置 |
 | `GET /admin/topics/{topic}/releases/{version}` | 查询不可变的历史版本与资源文件 |
 | `POST /admin/topics/{topic}/draft`、`/publish`、`/discard` | 先保存完整草稿，再原子发布或放弃。新建省略 revision，编辑需携带当前修订号，冲突返回 409 |
-| `GET /admin/policies` | 查询全局策略版本和生效、观察指针 |
-| `POST /admin/topics/{topic}/releases` | 创建不可覆盖的主题资源与策略版本，配置镜像、技能、获准的 MCP 和资源上限 |
-| `POST /admin/topics/{topic}/active` | 选择生效版本或回滚、管理主题开关。选择 observe 为 true 的版本只切换观察规则，保留原强制版本 |
-| `POST /admin/policies`、`POST /admin/policies/{version}/test` | 登记全局规则并用样本预览判断 |
-| `POST /admin/policies/{version}/execution_test` | 传入模拟操作 `probe`，可叠加主题 `execution` 和 `max_bytes`，返回 `allowed` 和 `violation_action` |
-| `GET /admin/execution_observations?version=2` | 查询全局候选版本的执行命中汇总，传入 `topic_id` 时查询指定主题版本。只返回规则、预期动作和累计任务数 |
-| `POST /admin/policies/active` | 选择生效版本，按需指定观察版本。全局和主题的禁用项合并，授权取交集、上限取较小值 |
+| `GET /admin/mcp`、`POST /admin/mcp` | 读取全局服务目录，带 revision 更新目录及换票程序 |
+| `POST /admin/mcp/tools` | 按 audience 和 endpoint 获取工具名称 |
+| `GET /admin/capacity`、`POST /admin/capacity` | 读取并发上限，携带 revision 更新三项上限 |
+| `POST /admin/topics/{topic}/releases` | 创建不可覆盖的主题资源与策略版本，指定镜像、技能、已注册的 `audience`、非空授权工具列表 `tools` 和并发上限 |
+| `POST /admin/topics/{topic}/active` | 选择生效版本或回滚、管理主题开关 |
+| `POST /admin/execution_test` | 传入模拟操作 `probe`，按主题 `execution` 与工具授权 `tools` 判断，返回 `allowed`，测试不会影响运行中的任务 |
 | `POST /internal/verify` | 仅供已认证身份服务核对绑定。已发起派发但尚未确认运行时返回 409，其他拒绝不得按暂未就绪处理 |
 
 `GET /runs/{run_id}` 分开报告执行状态、交付状态与故障摘要 `issue`。收到引擎终态后先进入 SAVING，事件缺口记录为 EVENT_GAP，保存或提交失败时保留占用并重试。EXECUTION_UNKNOWN 表示继续核实原任务，禁止重新发起业务操作。检查通过、事件连续且快照已提交后再交付最终事件。
 
 ### 默认 Mock 模式的实现边界
 
-- 两段 HTTP 与 SSE 使用真实网络。内部 SSE 约定用 Last-Event-ID 和 through 指定左开右闭的连续区间，引擎发送到 through 后关闭本次响应。Orbit 持续查询并续订，先确认首条启动事件，每批缺口从上次安全位置补读。该约定须与真实 dsh-agent 联调。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟操作、模拟用量和文件清单验证拒绝、取消与审计。沙箱不执行 Shell，不提供操作系统级隔离。沙箱与 Run 联合核验、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
+- 两段 HTTP 与 SSE 使用真实网络。内部 SSE 约定用 Last-Event-ID 和 through 指定左开右闭的连续区间，引擎发送到 through 后关闭本次响应。Orbit 持续查询并续订，先确认首条启动事件，每批缺口从上次安全位置补读。该约定须与真实 dsh-agent 联调。模拟服务按沙箱编号分目录，将引擎会话编号映射为 Orbit 会话编号。模型输出用固定样例，身份回调和 MCP 用本地替身。执行护栏通过虚拟操作和文件清单验证拒绝、取消与审计。沙箱不执行 Shell，不提供操作系统级隔离。沙箱与 Run 联合核验、工具权限、网络出口、资源上限和真实引擎仍需按架构指南联调。
 - COS 使用私有目录模拟，文件按内容摘要保存，按清单增量读取历史与工作区。缺失的路径表示删除。最终清单校验后保留保存回执，重建只读 PostgreSQL 已提交的快照。运行检查点独立于终态快照。文本合并后统一检查，外部 SSE 只交付检查后的内容。业务事件包仅包含事件。审计永久保存在 PostgreSQL。
-- 管理控制台发布时在同一事务登记版本并切换指针，原有单资源接口仍可分开登记和切换。主题规则支持字面匹配与观察模式，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述。完成事件只传 Run 编号，异步提取后按主题和用户独立发布。热复用沿用已加载版本，下次创建沙箱时按最新策略重新过滤。
+- 管理控制台发布时在同一事务登记版本并切换指针，原有单资源接口仍可分开登记和切换。主题规则支持字面匹配，强制凭证检查始终生效。本地记忆提取按“记住：”“我偏好”“我的工作习惯是”“我的业务背景是”识别明确陈述。完成事件只传 Run 编号，异步提取后按主题和用户独立发布。热复用沿用已加载版本，下次创建沙箱时按最新策略重新过滤。
 - 失联保留绑定并停止换票。对无法恢复的 UNKNOWN 实例，管理员必须先独立确认旧沙箱已终止并核实业务结果，再调用数据库过程 `resolve_lost_run(run_id, sandbox_id, 首个缺失序号或 NULL, 终止证据, 业务结果)`。该过程保留原记录和上次快照，发布失败事件。
 
 ### 验收入口
@@ -224,17 +240,17 @@ kill "$mock_pid"
 
 | 参数或测试类 | 主要断言 |
 |---|---|
-| `OrbitFlowTests` | 新用户首次使用、伪造身份、跨用户访问、幂等冲突、并发受理、策略不可用、上传成功后数据库提交失败、主题停用与重试 |
+| `OrbitFlowTests` | 新用户首次使用、伪造身份、跨用户访问、幂等冲突、并发受理、主题输入拦截、上传成功后数据库提交失败、主题停用与重试 |
 | `EventStreamTests` | 终态恰好在两次读取间提交，首次交付与补发一致 |
 | `SnapshotStoreTests` | 非法路径拒绝、不可变对象复用和清单校验 |
 | `handoff`、`restart`、`partial` | 在受理后、引擎回执丢失后、分片之间终止节点。接管不重复执行，首张票需等运行状态确认 |
 | `races`、`cancel` | 双节点初始化和受理竞争、同用户并行、迟到取消、派发途中取消、主题停用时关闭活跃订阅 |
 | `tail`、`unknown` | 终态先于最后两条事件、未知业务结果保持占用 |
 | `platform`、`memory` | 两类端口凭证隔离、增量传输、删除与重建、同用户不同会话的记忆版本、跨用户和跨主题隔离 |
-| `console` | 管理鉴权、草稿与冲突保护、发布、资源分发、目标交集、文件恢复和回滚 |
-| `execution` | 沙箱授权交集、文件权限、用量上限、候选观察、违规停止、回滚和运行中收紧 |
+| `console` | 管理鉴权、草稿与冲突保护、发布、资源分发、并发设置、文件恢复和回滚 |
+| `execution` | 主题域名授权、文件权限、违规停止、回滚和运行中收紧 |
 | `browser` | 从管理页面创建主题、上传目录、在 MCP 服务内配置换票程序、测试执行护栏、发布及回滚 |
-| `admin`、`policy`、`audit` | 策略预览、观察、发布与回滚、输入拒绝和执行拦截的审计查询 |
-| `scenario` | 脱敏与历史、文件下载、换票声明错配、失联与回收、归档复查、人工结案 |
+| `admin`、`policy`、`audit` | 主题发布与回滚、输入拒绝和执行拦截的审计查询 |
+| `scenario` | 脱敏与历史、文件下载、换票声明错配、失联与回收、归档回放、人工结案 |
 
 本地管理接口通过 Mock 或 Edvabe 提供，路径和凭证不能用于腾讯云。国际站 AGS 的 E2B 兼容 SDK、真实镜像和进程、企业网络与沙箱与 Run 联合核验等仍按[外部依赖验证](docs/architecture.md#外部依赖验证)逐项实测。

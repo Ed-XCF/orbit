@@ -31,7 +31,7 @@ def platform(root):
     call(api + "/ping", token=PLATFORM, base=CLOUD, expected=401)
     info = call(api + "/instance", token=PLATFORM, base=CLOUD)
     assert info["session_id"] == session and info["sandbox_id"] == box
-    assert info["guard_version"] == 2 and info["max_bytes"] == 8388608
+    assert "guard_version" not in info and "max_bytes" not in info
     wait_sql(f"select count(*) from orbit_memory where source_run='{run}'", "1")
     warm = submit(session, "删除报告")
     events = call(f"/runs/{warm}/events/stream")
@@ -45,6 +45,19 @@ def platform(root):
     cold = submit(session, "核实恢复")
     stream = call(f"/runs/{cold}/events/stream")
     assert "核对税率" in stream and "历史 2" in stream, stream
+    recovery = [
+        e["action"]
+        for e in call(f"/runs/{cold}/audit")["events"]
+        if e["action"]
+        in {
+            "SANDBOX_CREATE",
+            "SNAPSHOT_RESTORE",
+            "SANDBOX_RESUME",
+            "SESSION_RESUME",
+            "SANDBOX_INIT",
+        }
+    ]
+    assert recovery == ["SANDBOX_CREATE", "SNAPSHOT_RESTORE", "SANDBOX_INIT"], recovery
     rebuilt = box_of(cold)
     restored = json.loads((root / rebuilt / "restored").read_text())
     assert rebuilt != box and "worktree/report.txt" not in restored
@@ -79,14 +92,16 @@ def memory_policy(root):
     assert tag not in memory("contracts", "alice")
     assert tag in memory("finance", "alice")
     sql(
-        f"begin; insert into orbit_rule(version,deny_input,audiences) values(8,'{tag}','invoice-mcp');update orbit_guard set active_version=8;commit"
+        f"update orbit_release set deny_input='{tag}' where topic_id='finance' and version=1"
     )
     try:
         assert tag not in memory("finance", "alice"), (
             "disallowed preference reached a new sandbox"
         )
     finally:
-        sql("update orbit_guard set active_version=2")
+        sql(
+            "update orbit_release set deny_input='投资建议' where topic_id='finance' and version=1"
+        )
     assert sql(f"select count(*) from orbit_memory where source_run='{run}'") == "1"
     print(
         "PASS: isolated memory, deduplicated extraction and fresh policy checks before distribution"
@@ -119,7 +134,7 @@ def audit(root):
         == "0"
     )
     run = submit(session, "越界读文件")
-    assert "run.failed" in call(f"/runs/{run}/events/stream")
+    assert "run.cancelled" in call(f"/runs/{run}/events/stream")
     wait_sql(f"select archive_id is not null from orbit_run where run_id='{run}'", "t")
     key = sql(f"select archive_id from orbit_run where run_id='{run}'")
     objects = root.parent / "objects"
@@ -147,12 +162,23 @@ def audit(root):
     denial = next(e for e in page["events"] if e.get("rule") == "CREDENTIAL")
     assert denial["user_id"] == "alice" and denial["outcome"] == "DENIED"
     assert "must-never-persist" not in str(page)
+    blocked = call(
+        f"/admin/audit?view=TASK&sessionId={session}&action=INPUT_CHECK&outcome=DENIED",
+        token=ADMIN,
+    )["events"]
+    assert len(blocked) == 2 and all(
+        not e.get("run_id") and e["rule"] == "CREDENTIAL" for e in blocked
+    ), blocked
     query = "/audit?requestId=" + denial["request_id"]
     assert denial in call(query)["events"]
+    assert denial in call("/admin" + query, token=ADMIN)["events"]
+    assert not call(f"/admin/audit?view=CONFIG&sessionId={session}", token=ADMIN)[
+        "events"
+    ]
     assert not call(query, user="bob")["events"]
     call("/admin/audit", expected=401)
     assert (
-        call(f"/admin/audit?tasks=true&sessionId={session}", token=ADMIN)["events"][0][
+        call(f"/admin/audit?view=TASK&sessionId={session}", token=ADMIN)["events"][0][
             "run_id"
         ]
         == run
@@ -165,7 +191,7 @@ def audit(root):
         **{"X-Request-ID": "conflict-check"},
     )
     assert call("/audit?requestId=conflict-check")["events"][0]["outcome"] == "DENIED"
-    sql(f"""insert into orbit_audit(request_id,user_id,topic_id,action,outcome,occurred_at)
+    sql("""insert into orbit_audit(request_id,user_id,topic_id,action,outcome,occurred_at)
         select 'shared','alice','finance','SESSION_CREATE','SUCCESS',now() from generate_series(1,101)""")
     first = call("/audit?requestId=shared")
     second = call("/audit?requestId=shared&cursor=" + str(first["next_cursor"]))
@@ -179,18 +205,17 @@ def audit(root):
 def policy_switch(root):
     topic = "/admin/topics/approve"
     rule = {
+        "tools": ["query"],
         "image": "finance-v1",
         "skills": "原有规则",
         "audience": "invoice-mcp",
         "deny_input": "强制拦截",
         "deny_output": "",
         "max_active": 2,
-        "max_bytes": 32768,
     }
     for release in (
         dict(rule, version=1),
         dict(rule, version=2, skills="下一版"),
-        dict(rule, version=3, observe=True, deny_input="只观察"),
     ):
         call(topic + "/releases", release, token=ADMIN, expected=201)
 
@@ -216,16 +241,7 @@ def policy_switch(root):
     finally:
         pause.unlink()
     assert "原有规则" in call(f"/runs/{run}/events/stream")
-    activate(3)
     call(f"/sessions/{session}/runs", {"input": "强制拦截"}, key="block", expected=422)
-    fresh = submit(session, "只观察")
+    fresh = submit(session, "正常请求")
     assert "下一版" in call(f"/runs/{fresh}/events/stream")
-    assert (
-        sql(
-            f"select policy_version from orbit_audit where run_id='{fresh}' and action='INPUT_CHECK' and outcome='OBSERVED'"
-        )
-        == "3"
-    )
-    print(
-        "PASS: ordinary release waits for next run, candidate cannot relax active policy"
-    )
+    print("PASS: published policy applies on next run")

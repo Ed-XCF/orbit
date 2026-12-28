@@ -10,6 +10,7 @@ import io.github.orbit.guardrail.Guardrails;
 import io.github.orbit.topic.TopicAccess;
 import io.github.orbit.topic.TopicAccess.Policy;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.MDC;
@@ -39,7 +40,6 @@ class SessionService {
         run.runId(),
         run.sandboxId(),
         run.policyVersion(),
-        run.guardVersion(),
         run.requestId());
   }
 
@@ -53,7 +53,6 @@ class SessionService {
       check(
           run,
           delivery.policyVersion(),
-          delivery.guardVersion(),
           "OUTPUT_DELIVER",
           outcome,
           null,
@@ -61,15 +60,9 @@ class SessionService {
   }
 
   void check(
-      Run run,
-      long policy,
-      long guard,
-      String action,
-      String outcome,
-      Run.Rule rule,
-      Map<String, ?> detail) {
+      Run run, long policy, String action, String outcome, Run.Rule rule, Map<String, ?> detail) {
     audit.append(
-        context(session(run.sessionId(), false), run).versions(policy, guard),
+        context(session(run.sessionId(), false), run).versions(policy),
         "ORBIT",
         action,
         outcome,
@@ -83,8 +76,8 @@ class SessionService {
     var owned = sessions.read(id).filter(s -> s.userId().equals(user));
     var c =
         owned
-            .map(s -> new AuditLog.Context(s.topicId(), user, id, null, null, null, null, null))
-            .orElseGet(() -> new AuditLog.Context(null, null, null, null, null, null, null, null));
+            .map(s -> new AuditLog.Context(s.topicId(), user, id, null, null, null, null))
+            .orElseGet(() -> new AuditLog.Context(null, null, null, null, null, null, null));
     audit.append(
         c,
         "BACKEND",
@@ -110,7 +103,6 @@ class SessionService {
       String snapshotId,
       Block blockedReason,
       Long bindingVersion,
-      Long guardVersion,
       Long memoryVersion,
       String agentSessionId) {
     static String newId() {
@@ -132,6 +124,14 @@ class SessionService {
 
   private final ExecutionAccess execution;
 
+  Optional<Run> pendingStart(IdentityController.Claim claim) {
+    return runs.read(claim.runId())
+        .filter(Run::canDispatch)
+        .filter(
+            r ->
+                r.sessionId().equals(claim.sessionId()) && claim.sandboxId().equals(r.sandboxId()));
+  }
+
   Run claim(IdentityController.Claim claim, boolean lock) {
     var session = session(claim.sessionId(), lock);
     session.requireOwner(claim.userId());
@@ -148,8 +148,7 @@ class SessionService {
     if (run.status() == Run.Status.PREPARING && run.canDispatch())
       throw new ServiceException(CONFLICT);
     if (run.status() != Run.Status.RUNNING
-        || !sessions.readyFor(
-            claim.sandboxId(), session.sessionId(), run.policyVersion(), run.guardVersion()))
+        || !sessions.readyFor(claim.sandboxId(), session.sessionId(), run.policyVersion()))
       throw new ServiceException(HttpStatus.FORBIDDEN);
     return run;
   }
@@ -180,7 +179,7 @@ class SessionService {
     String session = Session.newId();
     sessions.create(session, user, topic, policy.engine());
     audit.append(
-        new AuditLog.Context(topic, user, session, null, null, policy.policyVersion(), null, null),
+        new AuditLog.Context(topic, user, session, null, null, policy.policyVersion(), null),
         "BACKEND",
         "SESSION_CREATE",
         "SUCCESS",
@@ -205,31 +204,17 @@ class SessionService {
     var policy = authorize(session, user, true);
     var previous = runs.previous(id, key);
     if (previous.isPresent()) return new Admission(previous.get().replay(input), false, false);
-    var rules = guards.current(true);
-    if (policy.engine() != EngineName.SIMULATOR
-        && !policy.audience().isEmpty()
-        && rules.allowedTargets(policy.audience()).isEmpty())
-      throw new ServiceException(HttpStatus.FORBIDDEN);
-    if (guards.reject(input) || policy.deniesInput(input) || rules.deniesInput(input)) {
+    if (guards.reject(input) || policy.deniesInput(input)) {
       var rejected =
           new AuditLog.Context(
-              session.topicId(),
-              user,
-              id,
-              null,
-              null,
-              policy.policyVersion(),
-              rules.version(),
-              null);
+              session.topicId(), user, id, null, null, policy.policyVersion(), null);
       audit.append(
           rejected,
           "ORBIT",
           "INPUT_CHECK",
           "DENIED",
-          guards.reject(input)
-              ? Run.Rule.CREDENTIAL
-              : policy.deniesInput(input) ? Run.Rule.TOPIC : Run.Rule.GLOBAL,
-          Map.of("mode", "ENFORCE"));
+          guards.reject(input) ? Run.Rule.CREDENTIAL : Run.Rule.TOPIC,
+          Map.of());
       audit.append(rejected, "BACKEND", "RUN_SUBMIT", "DENIED", null, Map.of());
       return new Admission(null, false, true);
     }
@@ -237,92 +222,23 @@ class SessionService {
         || runs.busy(id)
         || (session.sandboxId() != null && sessions.isUnknown(session.sandboxId())))
       throw new ServiceException(CONFLICT);
-    runs.quotaLock();
+    var limits = runs.quotaLock();
     if (runs.exhausted(
         user,
         session.topicId(),
-        Math.min(settings.maxActive(), rules.maxActive()),
-        Math.min(settings.maxPerUser(), rules.maxPerUser()),
-        Math.min(policy.maxActive(), rules.maxPerTopic())))
+        Math.min(settings.maxActive(), limits.maxActive()),
+        Math.min(settings.maxPerUser(), limits.maxPerUser()),
+        Math.min(policy.maxActive(), limits.maxPerTopic())))
       throw new ServiceException(HttpStatus.TOO_MANY_REQUESTS);
     String run = id("r");
-    runs.admit(run, id, MDC.get("requestId"), key, input, policy.policyVersion(), rules.version());
+    runs.admit(run, id, MDC.get("requestId"), key, input, policy.policyVersion());
     var accepted =
-        new AuditLog.Context(
-            session.topicId(), user, id, run, null, policy.policyVersion(), rules.version(), null);
+        new AuditLog.Context(session.topicId(), user, id, run, null, policy.policyVersion(), null);
     audit.append(accepted, "BACKEND", "RUN_SUBMIT", "SUCCESS", null, Map.of());
-    audit.append(accepted, "ORBIT", "INPUT_CHECK", "ALLOWED", null, Map.of("mode", "ENFORCE"));
-    if (policy.observesInput(input))
-      audit.append(
-          accepted.versions(policy.observeVersion(), rules.version()),
-          "ORBIT",
-          "INPUT_CHECK",
-          "OBSERVED",
-          Run.Rule.TOPIC,
-          observation("TOPIC", policy.observeVersion(), "ALLOW"));
-    if (rules.observesInput(input))
-      audit.append(
-          accepted.versions(policy.policyVersion(), rules.observeVersion()),
-          "ORBIT",
-          "INPUT_CHECK",
-          "OBSERVED",
-          Run.Rule.GLOBAL,
-          observation("GLOBAL", rules.observeVersion(), "ALLOW"));
+    audit.append(accepted, "ORBIT", "INPUT_CHECK", "ALLOWED", null, Map.of());
     audit.append(accepted, "ORBIT", "RUN_QUEUE", "SUCCESS", null, Map.of());
     return new Admission(
         new Run.View(run, id, Run.Status.QUEUED, Run.Delivery.PENDING, null), true, false);
-  }
-
-  void observeRecheck(
-      Run run,
-      Policy policy,
-      Guardrails.Rules rules,
-      boolean topic,
-      boolean global,
-      Run.Delivery delivery) {
-    if (topic)
-      check(
-          run,
-          policy.observeVersion(),
-          rules.version(),
-          "OUTPUT_RECHECK",
-          "OBSERVED",
-          Run.Rule.TOPIC,
-          observation("TOPIC", policy.observeVersion(), delivery));
-    if (global)
-      check(
-          run,
-          policy.policyVersion(),
-          rules.observeVersion(),
-          "OUTPUT_RECHECK",
-          "OBSERVED",
-          Run.Rule.GLOBAL,
-          observation("GLOBAL", rules.observeVersion(), delivery));
-  }
-
-  static Map<String, Object> observation(String scope, long candidate, Object delivery) {
-    return Map.of(
-        "scope",
-        scope,
-        "candidate",
-        candidate,
-        "mode",
-        "OBSERVE",
-        "expected",
-        "DENY",
-        "actual",
-        delivery);
-  }
-
-  void reevaluated(Run run, Policy policy, Guardrails.Rules rules, Run.Rule rule) {
-    check(
-        run,
-        policy.policyVersion(),
-        rules.version(),
-        "OUTPUT_RECHECK",
-        rule == null ? "ALLOWED" : rule == Run.Rule.ACCOUNT ? "REDACTED" : "DENIED",
-        rule,
-        Map.of("mode", "ENFORCE"));
   }
 
   Run find(String run, boolean lock) {

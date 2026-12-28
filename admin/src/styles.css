@@ -1,0 +1,35 @@
+@layer theme, base, legacy, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "./theme.css" layer(legacy);
+@import "./panels.css" layer(legacy);
+@import "./login.css" layer(legacy);
+@import "./responsive.css" layer(legacy);
+@import "tailwindcss/utilities.css" layer(utilities) source("./");
+
+@theme inline {
+  --color-background: white;
+  --color-foreground: var(--ink);
+  --color-primary: var(--blue);
+  --color-primary-foreground: white;
+  --color-secondary: var(--soft);
+  --color-secondary-foreground: var(--blue-dark);
+  --color-muted: #f1f4f9;
+  --color-muted-foreground: var(--gray);
+  --color-accent: var(--soft);
+  --color-accent-foreground: var(--blue-dark);
+  --color-destructive: var(--red);
+  --color-input: var(--border);
+  --color-border: var(--line);
+  --color-ring: var(--blue);
+  --spacing: 4px;
+  --text-sm: 13px;
+  --text-xs: 12px;
+}
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border: 0 solid var(--line);
+  }
+}
+@custom-variant dark (&:where(.dark, .dark *));

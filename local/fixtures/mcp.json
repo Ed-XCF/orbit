@@ -1,0 +1,14 @@
+{
+  "account": "6222020000001234",
+  "program": {"id":"enterprise","name":"测试换票程序","filename":"exchange.py"},
+  "services": [
+    {"name":"发票查询服务","audience":"invoice-mcp","endpoint":"{cloud}/mcp/invoice","tools":["query","list","read","verify"],"helper":"enterprise"},
+    {"name":"合同查询服务","audience":"contract-mcp","endpoint":"{cloud}/mcp/contract","tools":["query","read","search","list"],"helper":"enterprise"},
+    {"name":"客服订单服务","audience":"kefu-mcp","endpoint":"http://127.0.0.1:18083/mcp","tools":["order","shipping","refund"],"helper":"enterprise"}
+  ],
+  "defaults": {"deny_input":"投资建议","deny_output":"禁止交付","max_active":32},
+  "topics": [
+    {"id":"finance","name":"财务分析","description":"核对发票明细，生成财务分析报告。","image":"finance-v1","skill":"核对发票","audience":"invoice-mcp","tools":["query"]},
+    {"id":"contracts","name":"合同审查","description":"检查合同条款，识别履约风险。","image":"contracts-v1","skill":"检查合同","audience":"contract-mcp","tools":["query"]}
+  ]
+}

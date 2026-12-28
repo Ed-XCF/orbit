@@ -1,6 +1,9 @@
 package io.github.orbit.session;
 
 import io.github.orbit.sandbox.Engine;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jdbc.repository.query.Modifying;
@@ -24,8 +27,24 @@ interface RunRepository extends Repository<Run, String> {
   @Query("select object_id from orbit_checkpoint where run_id=:id")
   Optional<String> checkpointOf(String id);
 
-  @Query("select id from orbit_capacity where id=1 for update")
-  int quotaLock();
+  record Limits(
+      @NotNull @PositiveOrZero Long revision,
+      @Positive int maxActive,
+      @Positive int maxPerUser,
+      @Positive int maxPerTopic) {}
+
+  @Query("select * from orbit_capacity where id=1")
+  Limits limits();
+
+  @Query("select * from orbit_capacity where id=1 for update")
+  Limits quotaLock();
+
+  @Modifying
+  @Query(
+      "update orbit_capacity set"
+          + " revision=revision+1,max_active=:total,max_per_user=:perUser,max_per_topic=:perTopic"
+          + " where id=1 and revision=:revision")
+  int updateLimits(long revision, int total, int perUser, int perTopic);
 
   @Query(
       """
@@ -96,17 +115,10 @@ interface RunRepository extends Repository<Run, String> {
   @Modifying
   @Query(
       """
-      insert into orbit_run(run_id,session_id,request_id,request_key,input_text,policy_version,guard_version,status)
-      values(:run,:session,:request,:key,:input,:version,:guard,'QUEUED')
+      insert into orbit_run(run_id,session_id,request_id,request_key,input_text,policy_version,status)
+      values(:run,:session,:request,:key,:input,:version,'QUEUED')
       """)
-  void admit(
-      String run,
-      String session,
-      String request,
-      String key,
-      String input,
-      long version,
-      long guard);
+  void admit(String run, String session, String request, String key, String input, long version);
 
   @Modifying
   @Query(

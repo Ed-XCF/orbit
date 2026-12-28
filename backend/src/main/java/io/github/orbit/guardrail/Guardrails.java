@@ -1,87 +1,10 @@
 package io.github.orbit.guardrail;
 
-import static io.github.orbit.LiteralRule.matches;
-
-import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
-import java.util.Arrays;
-import java.util.List;
 import java.util.regex.Pattern;
-import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
-@RequiredArgsConstructor
 public class Guardrails {
-  private final RuleRepository repository;
-
-  // Old rows encode an empty allow-list as the reserved literal "disabled".
-  static List<String> targets(String values) {
-    return Arrays.stream(values.split(","))
-        .filter(v -> !v.isEmpty() && !v.equals("disabled"))
-        .toList();
-  }
-
-  public record Rules(
-      long version,
-      String denyInput,
-      String denyOutput,
-      String audiences,
-      int maxActive,
-      int maxPerUser,
-      int maxPerTopic,
-      long maxBytes,
-      Long observeVersion,
-      String observeInput,
-      String observeOutput,
-      String executionJson,
-      String observeExecutionJson,
-      Long observeMaxBytes,
-      String observeAudiences) {
-    public boolean candidateAllows(String target) {
-      return observeAudiences != null && targets(observeAudiences).contains(target);
-    }
-
-    public boolean allows(String audience) {
-      return audience != null && targets(audiences).contains(audience);
-    }
-
-    public String allowedTargets(String requested) {
-      var allowed = targets(audiences);
-      return String.join(",", targets(requested).stream().filter(allowed::contains).toList());
-    }
-
-    public boolean allowsAll(String targets) {
-      return targets != null
-          && (targets.isEmpty() || Arrays.stream(targets.split(",")).allMatch(this::allows));
-    }
-
-    public boolean deniesInput(String text) {
-      return matches(denyInput, text);
-    }
-
-    public boolean deniesOutput(String text) {
-      return matches(denyOutput, text);
-    }
-
-    public boolean observesInput(String text) {
-      return matches(observeInput, text);
-    }
-
-    public boolean observesOutput(String text) {
-      return matches(observeOutput, text);
-    }
-  }
-
-  public Rules admitted(long version, Rules current) {
-    return version == current.version() ? current : repository.preview(version).orElseThrow();
-  }
-
-  public Rules current(boolean lock) {
-    return (lock ? repository.lock() : repository.current())
-        .orElseThrow(() -> new ServiceException(HttpStatus.SERVICE_UNAVAILABLE));
-  }
-
   private static final Pattern SECRET =
       Pattern.compile(
           "(?i)(?:password|api[_-]?key|token)\\s*[:=]|bearer\\s+|-----BEGIN .*PRIVATE KEY");

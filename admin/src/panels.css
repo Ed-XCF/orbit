@@ -1,22 +1,19 @@
 /* Lists and resources */
 .list,
 .facts,
-.history,
-.policy-list {
+.history {
   border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
 }
-.list > *,
-.policy-list button {
+.list > * {
   background: white;
   display: flex;
   align-items: center;
   padding: 16px 20px;
   gap: 18px;
 }
-.list > * + *,
-.policy-list button {
+.list > * + * {
   border-top: 1px solid var(--line);
 }
 .list > *:hover:not(.labels, .empty) {
@@ -203,7 +200,7 @@
 .dropdown {
   position: relative;
 }
-.dropdown > .btn svg:last-child {
+.dropdown > [data-slot="button"] svg:last-child {
   width: 14px;
   margin-left: 1px;
 }
@@ -259,34 +256,6 @@
 .facts > *:nth-child(n + 3) {
   border-top: 1px solid var(--line);
 }
-.policies {
-  margin-top: 36px;
-  display: grid;
-  grid-template-columns: 186px minmax(0, 1fr);
-  gap: 32px;
-  align-items: start;
-}
-.policies .facts {
-  grid-template-columns: 155px minmax(0, 1fr);
-}
-.policy-list button,
-.policy-list h3 {
-  padding: 13px 18px;
-  width: 100%;
-  justify-content: space-between;
-  min-height: 50px;
-}
-.policy-list h3 {
-  font-size: 14px;
-}
-.policy-list button:hover,
-.policy-list button[aria-pressed="true"] {
-  color: var(--blue);
-  background: var(--soft);
-}
-.results > div {
-  justify-content: space-between;
-}
 
 /* Forms */
 dialog {
@@ -326,7 +295,7 @@ dialog footer {
   border-top: 1px solid var(--line);
   justify-content: flex-end;
 }
-dialog footer .btn {
+dialog footer [data-slot="button"] {
   min-width: 77px;
 }
 fieldset {
@@ -391,7 +360,6 @@ dialog form > .problem {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
-.code,
 pre {
   font-size: 13px;
   font-family: "SFMono-Regular", Consolas, monospace;
@@ -499,6 +467,9 @@ summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.content-rules.limits {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .content-rules > div {
   padding: 16px 21px;
 }
@@ -506,7 +477,6 @@ summary {
   border-left: 1px solid var(--line);
 }
 .content-rules dt,
-.quotas dt,
 .execution-facts dt {
   font-size: 13px;
   color: var(--gray);
@@ -522,28 +492,6 @@ summary {
 .execution-panel .actions {
   flex-wrap: wrap;
 }
-.quotas {
-  background: var(--mist);
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  padding: 17px 20px;
-  gap: 12px;
-  border-bottom: 1px solid var(--line);
-}
-.quotas dt {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.quotas dt svg {
-  color: #7084ac;
-}
-.quotas dd {
-  margin-top: 6px;
-  font-size: 16px;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
 .execution-facts {
   display: grid;
   grid-template-columns: minmax(125px, 20%) minmax(0, 1fr);
@@ -551,26 +499,7 @@ summary {
   padding: 16px 21px;
   gap: 13px;
 }
-.global-hint {
-  margin-top: -12px;
-}
-.global-hint span {
-  display: block;
-  color: #985300;
-  margin-top: 6px;
-}
 @container (max-width: 680px) {
-  .quotas {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    padding: 16px;
-  }
-  .quotas dt {
-    font-size: 12px;
-    gap: 4px;
-  }
-  .quotas dd {
-    font-size: 14px;
-  }
   .execution-facts {
     grid-template-columns: 108px minmax(0, 1fr);
     padding: 14px 16px;
@@ -579,38 +508,14 @@ summary {
   }
 }
 @container (max-width: 415px) {
-  .quotas {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .content-rules > div {
     padding: 13px;
   }
-  .quotas > div:last-child {
-    grid-column: 1/-1;
-    display: flex;
-    align-items: center;
-    gap: 10px;
+  .limits > div {
+    padding-inline: 6px;
+    text-align: center;
   }
-  .quotas > div:last-child dd {
-    margin: 0;
+  .limits dt {
+    font-size: 12px;
   }
-}
-.observations {
-  margin-top: 23px;
-}
-.observations .section-title {
-  margin-bottom: 10px;
-}
-.observations .list {
-  margin-bottom: 10px;
-}
-.observations .results > div {
-  display: grid;
-  grid-template-columns: 1fr 1.25fr auto;
-  gap: 10px;
-  padding: 12px 14px;
-  font-size: 13px;
-}
-.observations .results > div span:nth-child(2) {
-  color: var(--gray);
 }

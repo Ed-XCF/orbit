@@ -37,7 +37,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.json.JsonMapper;
 
 @EnabledIfEnvironmentVariable(named = "ORBIT_INTEGRATION", matches = "true")
-@ActiveProfiles("simulation")
+@ActiveProfiles({"runtime", "simulation"})
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {
@@ -66,62 +66,51 @@ class OrbitFlowTests {
   }
 
   @Test
-  void unavailableRuleMustNotAdmitOrDeliver(@Autowired ApplicationContext context)
-      throws Exception {
-    var db = context.getBean(JdbcClient.class);
-    var worker = context.getBean("runWorker", Runnable.class);
-    String path = "/sessions/" + open() + "/runs";
-    String id =
-        json.readTree(call(path, input, "first", owner, null).body()).get("run_id").asString();
-    for (int i = 0; i < 5; i++) worker.run();
-    db.sql("update orbit_guard set available=false").update();
-    try {
-      assertThat(call(path, input, "retry", owner, null).statusCode()).isEqualTo(503);
-      assertThat(call("/runs/" + id + "/events/stream", null, null, owner, null).statusCode())
-          .isEqualTo(503);
-      assertThat(call("/runs/" + id + "/artifacts/report", null, null, owner, null).statusCode())
-          .isEqualTo(503);
-      assertThat(call(path, input, "first", owner, null).body()).contains(id);
-    } finally {
-      db.sql("update orbit_guard set available=true").update();
-    }
-    assertThat(call(path, input, "retry", owner, null).statusCode()).isEqualTo(202);
-  }
-
-  @Test
-  void mandatoryRuleSurvivesObservationAndRollback(@Autowired ApplicationContext context)
-      throws Exception {
+  void topicRuleRejectsBeforeAdmission(@Autowired ApplicationContext context) throws Exception {
     var db = context.getBean(JdbcClient.class);
     String session = open();
     String path = "/sessions/" + session + "/runs";
-    db.sql(
-            "insert into orbit_rule(version,deny_input,audiences)"
-                + " values(10,'核对','invoice-mcp'),(11,'分析','invoice-mcp')")
+    db.sql("update orbit_release set deny_input='核对' where topic_id='finance' and version=1")
         .update();
-    db.sql("update orbit_guard set active_version=10,observe_version=11").update();
     try {
-      assertThat(call(path, input, "mandatory", owner, null).statusCode()).isEqualTo(422);
+      assertThat(call(path, input, "blocked", owner, null).statusCode()).isEqualTo(422);
       assertThat(
               db.sql("select count(*) from orbit_run where session_id=?")
                   .param(session)
                   .query(Integer.class)
                   .single())
           .isZero();
-      String observed = json.writeValueAsString(java.util.Map.of("input", "分析"));
-      assertThat(call(path, observed, "candidate", owner, null).statusCode()).isEqualTo(202);
       assertThat(
-              db.sql(
-                      "select guard_version from orbit_audit where session_id=? and"
-                          + " action='INPUT_CHECK' and outcome='OBSERVED'")
+              db.sql("select rule from orbit_audit where session_id=? and action='INPUT_CHECK'")
                   .param(session)
-                  .query(Long.class)
+                  .query(String.class)
                   .single())
-          .isEqualTo(11);
+          .isEqualTo("TOPIC");
     } finally {
-      db.sql("update orbit_guard set active_version=1,observe_version=null").update();
+      db.sql("update orbit_release set deny_input='' where topic_id='finance' and version=1")
+          .update();
     }
-    assertThat(call("/sessions/" + open() + "/runs", input, "rollback", owner, null).statusCode())
-        .isEqualTo(202);
+    assertThat(call(path, input, "allowed", owner, null).statusCode()).isEqualTo(202);
+  }
+
+  @Test
+  void capacityAppliesToNewAdmissionsAcrossSessions(@Autowired ApplicationContext context)
+      throws Exception {
+    var db = context.getBean(JdbcClient.class);
+    String first = "/sessions/" + open() + "/runs";
+    String second = "/sessions/" + open() + "/runs";
+    assertThat(call(first, input, "first", owner, null).statusCode()).isEqualTo(202);
+    try {
+      for (String field : List.of("max_active", "max_per_user", "max_per_topic")) {
+        db.sql("update orbit_capacity set " + field + "=1").update();
+        assertThat(call(second, input, "next", owner, null).statusCode()).as(field).isEqualTo(429);
+        assertThat(call(first, input, "first", owner, null).statusCode()).isEqualTo(200);
+        db.sql("update orbit_capacity set max_active=32,max_per_user=4,max_per_topic=32").update();
+      }
+    } finally {
+      db.sql("update orbit_capacity set max_active=32,max_per_user=4,max_per_topic=32").update();
+    }
+    assertThat(call(second, input, "next", owner, null).statusCode()).isEqualTo(202);
   }
 
   @Test
@@ -257,9 +246,12 @@ class OrbitFlowTests {
               "004_admin.sql",
               "006_execution.sql",
               "007_audit.sql",
-              "simulation.sql")) {
+              "008_enforced_policies.sql",
+              "009_mcp.sql",
+              "010_topic_guardrails.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
+      statement.execute(Files.readString(Path.of("src/test/resources/simulation.sql")));
     } catch (SQLException | IOException failure) {
       throw new IllegalStateException(failure);
     }
@@ -328,21 +320,19 @@ class OrbitFlowTests {
         .isOne();
     assertThat(call(stream, null, null, owner, null).body()).containsOnlyOnce("run.completed");
     assertThat(call(stream, null, null, owner, "99").statusCode()).isEqualTo(409);
-    db.sql(
-            "update orbit_topic set block_output=true,policy_version=policy_version+1 where"
-                + " topic_id='finance'")
+    db.sql("update orbit_topic set block_output=true,policy_version=2 where topic_id='finance'")
         .update();
     try {
       assertThat(call(stream, null, null, owner, null).body())
-          .contains("内容已拦截")
-          .doesNotContain("**** 1234");
+          .contains("**** 1234")
+          .doesNotContain("内容已拦截");
       db.sql("update orbit_topic set enabled=false where topic_id='finance'").update();
       assertThat(call(stream, null, null, owner, null).statusCode()).isEqualTo(403);
       assertThat(call("/runs/" + id, null, null, owner, null).statusCode()).isEqualTo(403);
     } finally {
       db.sql(
               "update orbit_topic set"
-                  + " enabled=true,block_output=false,policy_version=policy_version+1 where"
+                  + " enabled=true,block_output=false,policy_version=1 where"
                   + " topic_id='finance'")
           .update();
     }

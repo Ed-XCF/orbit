@@ -19,9 +19,7 @@ public interface PlatformExchange {
       String image,
       String audience,
       long version,
-      long guardVersion,
       long memoryVersion,
-      long maxBytes,
       ExecutionPolicy execution) {}
 
   record Provision(

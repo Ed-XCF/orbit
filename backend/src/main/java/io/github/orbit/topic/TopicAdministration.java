@@ -6,7 +6,6 @@ import io.github.orbit.TopicResources;
 import io.github.orbit.audit.AuditLog;
 import io.github.orbit.guardrail.Guardrails;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -24,20 +23,27 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 class TopicAdministration {
   private final AuditLog audit;
+  private final io.github.orbit.guardrail.McpRegistry registry;
   private final TopicRepository topics;
   private final ExecutionPolicy.Codec policies;
 
   record Release(
       @Positive long version,
       @NotBlank @Pattern(regexp = "[a-z0-9_-]{1,128}") String audience,
+      @jakarta.validation.constraints.NotEmpty @Size(max = 128)
+          java.util.List<@NotNull @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String> tools,
       @NotBlank @Size(max = 256) String image,
       @NotBlank @Size(max = 65536) String skills,
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
-      Boolean observe,
       @Positive int maxActive,
-      @Positive @Max(8388608) long maxBytes,
       @Valid ExecutionPolicy execution) {
+    @com.fasterxml.jackson.annotation.JsonSetter("observe")
+    void rejectRetiredMode(Boolean value) {
+      if (Boolean.TRUE.equals(value))
+        throw new IllegalArgumentException("Unsupported publication mode");
+    }
+
     void selfCheck() {
       if (audience.equals("disabled") || Guardrails.embedsCredential(skills))
         throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
@@ -48,8 +54,9 @@ class TopicAdministration {
       @Positive long version, @NotNull Boolean enabled, @PositiveOrZero Long revision) {}
 
   @Transactional(rollbackFor = Exception.class)
-  public void create(String topic, Release release) {
-    release.selfCheck();
+  public void create(
+      String topic, Release release, TopicResources resources, String key, String grants) {
+    registry.check(resources);
     if (topics.initialize(topic, release.version()) == 1)
       audit.configuration(topic, null, "TOPIC_CREATE", Map.of());
     if (topics.add(
@@ -60,20 +67,14 @@ class TopicAdministration {
             release.audience(),
             release.denyInput(),
             release.denyOutput(),
-            Boolean.TRUE.equals(release.observe()),
             release.maxActive(),
-            release.maxBytes(),
             null,
             "",
-            null,
-            null,
+            key,
+            grants,
             policies.write(release.execution()))
         != 1) throw new ServiceException(HttpStatus.CONFLICT);
-    audit.configuration(
-        topic,
-        release.version(),
-        "TOPIC_PUBLISH",
-        Map.of("mode", Boolean.TRUE.equals(release.observe()) ? "OBSERVE" : "ENFORCE"));
+    audit.configuration(topic, release.version(), "TOPIC_PUBLISH", Map.of());
   }
 
   @Transactional(rollbackFor = Exception.class)
@@ -82,6 +83,7 @@ class TopicAdministration {
     if (change.revision() == null && topics.initialize(topic, 0) != 1)
       throw new ServiceException(HttpStatus.CONFLICT);
     var config = change.configuration();
+    registry.check(config.resources());
     if (topics.saveDraft(
             topic,
             change.revision() == null ? 0 : change.revision(),
@@ -106,7 +108,6 @@ class TopicAdministration {
       audit.configuration(topic, null, "EXCHANGE_UPDATE", detail);
     if (before == null
         || !config.image().equals(before.image())
-        || config.maxBytes() != before.maxBytes()
         || config.maxActive() != before.maxActive())
       audit.configuration(topic, null, "RUNTIME_UPDATE", detail);
     if (before == null
@@ -137,6 +138,7 @@ class TopicAdministration {
     var before = topics.summary(topic).orElseThrow();
     var version = topics.nextVersion(topic);
     var resources = config.resources();
+    registry.check(resources);
     var names =
         resources.skills().stream()
             .map(TopicResources.Skill::name)
@@ -153,9 +155,7 @@ class TopicAdministration {
                 targets,
                 config.denyInput(),
                 config.denyOutput(),
-                publication.observe(),
                 config.maxActive(),
-                config.maxBytes(),
                 config.name(),
                 config.description(),
                 key,
@@ -168,13 +168,7 @@ class TopicAdministration {
         topic,
         version,
         "TOPIC_PUBLISH",
-        Map.of(
-            "revision",
-            publication.revision(),
-            "mode",
-            publication.observe() ? "OBSERVE" : "ENFORCE",
-            "enabled",
-            publication.enabled()));
+        Map.of("revision", publication.revision(), "enabled", publication.enabled()));
     enabled(before, version, publication.enabled());
   }
 
@@ -193,8 +187,7 @@ class TopicAdministration {
       throw new ServiceException(
           activation.revision() == null ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT);
     enabled(before, activation.version(), activation.enabled());
-    if (!java.util.Objects.equals(before.activeVersion(), activation.version())
-        || before.observeVersion() != null)
+    if (!java.util.Objects.equals(before.activeVersion(), activation.version()))
       audit.configuration(
           topic, activation.version(), "TOPIC_SWITCH", Map.of("enabled", activation.enabled()));
   }

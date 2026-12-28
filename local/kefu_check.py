@@ -2,11 +2,11 @@
 
 import json
 import os
+from http.cookiejar import CookieJar
 from pathlib import Path
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from support import call
-from http.cookiejar import CookieJar
-from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 BASE = "http://127.0.0.1:18081"
 client = build_opener(HTTPCookieProcessor(CookieJar()))
@@ -52,6 +52,13 @@ if __name__ == "__main__":
         and e["detail"].get("audience") == "kefu-mcp"
         for e in events
     )
+    assert not any(e["action"] == "OUTPUT_RECHECK" for e in events)
+    assert not any(
+        e["action"] == "TICKET_VERIFY" and e["outcome"] == "DENIED" for e in events
+    )
+    assert {
+        e["detail"]["tool"] for e in events if e["action"] == "EXECUTION_CHECK"
+    } == {"shipping", "refund", "order"}
     assert any(
         e["action"] == "EXECUTION_CHECK"
         and e["source"] == "SANDBOX"

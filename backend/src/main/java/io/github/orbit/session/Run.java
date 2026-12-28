@@ -13,7 +13,6 @@ record Run(
     @Id String runId,
     String requestId,
     long policyVersion,
-    long guardVersion,
     Delivery delivery,
     String sessionId,
     Status status,
@@ -62,7 +61,6 @@ record Run(
   enum Rule {
     CREDENTIAL,
     TOPIC,
-    GLOBAL,
     INTERRUPTED,
     ACCESS,
     ACCOUNT,

@@ -1,14 +1,4 @@
-import type {
-  Catalog,
-  Config,
-  ExecutionTrial,
-  ExecutionResult,
-  Observation,
-  Policies,
-  Policy,
-  SampleResult,
-  View,
-} from "./model"
+import type { Catalog, Registry, Config, ExecutionTrial, ExecutionResult, Capacity, View } from "./model"
 
 export function apiFor(token: string, onExpired: () => void) {
   async function request<T>(path: string, data?: unknown): Promise<T> {
@@ -50,29 +40,17 @@ export function apiFor(token: string, onExpired: () => void) {
     draft: (id: string, configuration: Config, revision?: number) =>
       request<void>(topic(id) + "/draft", { revision, configuration }),
     discard: (id: string, revision: number) => request<void>(topic(id) + "/discard", { revision }),
-    publish: (id: string, revision: number, enabled: boolean, observe: boolean) =>
-      request<void>(topic(id) + "/publish", { revision, enabled, observe }),
+    publish: (id: string, revision: number, enabled: boolean) =>
+      request<void>(topic(id) + "/publish", { revision, enabled }),
     activate: (id: string, version: number, enabled: boolean, revision: number) =>
       request<void>(topic(id) + "/active", { version, enabled, revision }),
-    policies: () => request<Policies>("policies"),
-    createPolicy: (policy: Policy) => request<void>("policies", policy),
-    test: (version: number, sample: { input: string; output: string; audience: string }) =>
-      request<SampleResult>("policies/" + version + "/test", sample),
-    observations: (version: number, topicId?: string) =>
-      request<{ hits: Observation[] }>(
-        "execution_observations?version=" +
-          version +
-          (topicId ? "&topic_id=" + encodeURIComponent(topicId) : ""),
-      ),
-    testExecution: (version: number, trial: ExecutionTrial) =>
-      request<ExecutionResult>("policies/" + version + "/execution_test", trial),
-    apply: (version: number, observe_version: number | null, current: Policies) =>
-      request<void>("policies/active", {
-        version,
-        observe_version,
-        expected_version: current.active_version,
-        expected_observe_version: current.observe_version,
-      }),
+    registry: () => request<Registry>("mcp"),
+    register: (catalog: Registry) => request<void>("mcp", catalog),
+    discover: (audience: string, endpoint: string) =>
+      request<string[]>("mcp/tools", { audience, endpoint }),
+    capacity: () => request<Capacity>("capacity"),
+    saveCapacity: (limits: Capacity) => request<void>("capacity", limits),
+    testExecution: (trial: ExecutionTrial) => request<ExecutionResult>("execution_test", trial),
   }
 }
 export type Api = ReturnType<typeof apiFor>
@@ -91,7 +69,6 @@ export type AuditEvent = {
   outcome: string
   rule?: string
   policy_version?: number
-  guard_version?: number
   detail: Record<string, string | boolean | number>
   occurred_at: string
 }

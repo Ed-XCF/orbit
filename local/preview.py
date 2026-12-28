@@ -1,5 +1,7 @@
 """Start an isolated, persistent local console with simulated enterprise services."""
 
+import demo as fixtures
+import json
 import argparse
 import os
 import re
@@ -14,66 +16,29 @@ CLOUD = "http://127.0.0.1:18082"
 
 
 def seed(token):
+    preset = json.loads((fixtures.ROOT / "preview.json").read_text())
+
     def admin(action="", payload=None):
         return support.call(
-            "/admin/topics/finance" + action, payload, token=token, base=ORBIT
+            "/admin/topics/" + preset["topic"] + action,
+            payload,
+            token=token,
+            base=ORBIT,
         )
 
     cfg = admin()["configuration"]
     cfg["resources"] = {
-        "skills": [
-            {
-                "name": "发票核验",
-                "id": "invoice-check",
-                "files": {
-                    "SKILL.md": "# 发票核验\n\n逐笔核对发票号码、金额和开票日期，标注重复项。",
-                    "scripts/totals.py": "def total(amounts):\n    return sum(amounts)\n",
-                },
-            },
-            {
-                "name": "财务报表分析",
-                "id": "report-analysis",
-                "files": {
-                    "SKILL.md": "# 财务报表分析\n\n按月汇总收支，列出主要差异和数据来源。"
-                },
-            },
-            {
-                "name": "费用分类",
-                "id": "expense-classifier",
-                "files": {
-                    "SKILL.md": "# 费用分类\n\n按照费用类别归集报销条目，缺少依据的项目单独列示。"
-                },
-            },
-        ],
+        "skills": preset["skills"],
         "servers": [
-            {
-                "name": "发票查询服务",
-                "audience": "invoice-mcp",
-                "endpoint": "mock://invoice-mcp",
-                "tools": ["query", "list", "verify"],
-                "helper": "enterprise",
-            },
-            {
-                "name": "合同查询服务",
-                "audience": "contract-mcp",
-                "endpoint": "mock://contract-mcp",
-                "tools": ["read", "search"],
-                "helper": "enterprise",
-            },
+            dict(fixtures.services(CLOUD)[audience], tools=tools)
+            for audience, tools in preset["grants"].items()
         ],
-        "helpers": [
-            {
-                "id": "enterprise",
-                "name": "企业身份换票",
-                "filename": "exchange.py",
-                "content": "# Local example. The simulator provides the identity client.\ndef exchange(identity, claim):\n    return identity.issue(claim)\n",
-            }
-        ],
+        "helpers": [fixtures.PROGRAM],
     }
     admin("/draft", {"configuration": cfg, "revision": admin()["topic"]["revision"]})
     admin(
         "/publish",
-        {"revision": admin()["topic"]["revision"], "enabled": True, "observe": False},
+        {"revision": admin()["topic"]["revision"], "enabled": True},
     )
 
 
@@ -103,7 +68,9 @@ def main():
             "004_admin.sql",
             "006_execution.sql",
             "007_audit.sql",
-            "local.sql",
+            "008_enforced_policies.sql",
+            "009_mcp.sql",
+            "010_topic_guardrails.sql",
         ):
             support.sql(Path("sql", script).read_text())
         schema_file.write_text(support.SCHEMA)
@@ -129,7 +96,10 @@ def main():
         ORBIT_MOCK_ROOT=str(home / "cloud"),
         ORBIT_OBJECT_ROOT=str(home / "objects"),
         ORBIT_URL=ORBIT,
+        ORBIT_SANDBOX=os.environ.get("ORBIT_SANDBOX", "mock"),
         ORBIT_AGENT_URL=CLOUD,
+        ORBIT_SANDBOX_IMAGES=",".join(fixtures.IMAGES),
+        ORBIT_MCP_DISCOVERY_ENDPOINTS=fixtures.endpoints(CLOUD),
         ORBIT_PLATFORM_URL=CLOUD,
         ORBIT_ADMIN_TOKEN=token,
         ORBIT_SERVICE_TOKEN=support.TOKEN,
@@ -149,6 +119,7 @@ def main():
             processes.append(subprocess.Popen(args, env=env))
             support.wait_for(url, processes[-1])
         if fresh:
+            fixtures.seed(ORBIT, CLOUD, token)
             seed(token)
         print(f"Orbit  {ORBIT}/admin/\n管理员令牌文件  {token_file}", flush=True)
         if demo:

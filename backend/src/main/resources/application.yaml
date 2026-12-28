@@ -1,4 +1,7 @@
 spring:
+  profiles:
+    group:
+      local: runtime
   application:
     name: orbit
   jackson:
@@ -47,7 +50,7 @@ springdoc:
 spring:
   config:
     activate:
-      on-profile: local | simulation
+      on-profile: runtime
   modulith:
     events:
       jdbc:
@@ -68,9 +71,9 @@ spring:
     events:
       republish-outstanding-events-on-restart: true
 orbit:
-  platform-url: ${ORBIT_PLATFORM_URL:http://127.0.0.1:18982}
+  platform-url: ${ORBIT_PLATFORM_URL}
   platform-token: ${ORBIT_PLATFORM_TOKEN}
-  agent-url: ${ORBIT_AGENT_URL:http://127.0.0.1:18982}
+  agent-url: ${ORBIT_AGENT_URL}
   admin-token: ${ORBIT_ADMIN_TOKEN:}
   agent-token: ${ORBIT_AGENT_TOKEN}
   identity-token: ${ORBIT_IDENTITY_TOKEN}

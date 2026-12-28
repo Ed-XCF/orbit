@@ -75,7 +75,7 @@ class TopicController {
   void create(
       @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @Valid @RequestBody TopicAdministration.Release release) {
-    service.create(topic, release);
+    catalog.create(topic, release);
   }
 
   @PostMapping("/{topic}/active")

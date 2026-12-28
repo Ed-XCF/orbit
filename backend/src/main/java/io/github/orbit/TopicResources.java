@@ -28,7 +28,7 @@ public record TopicResources(
       @NotBlank @Size(max = 512) String endpoint,
       @NotEmpty @Size(max = 128)
           List<@NotNull @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String> tools,
-      @NotNull @Size(max = 128) String helper) {}
+      @NotNull @Pattern(regexp = ID) String helper) {}
 
   public record Helper(
       @NotNull @Pattern(regexp = ID) String id,

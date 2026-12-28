@@ -52,9 +52,7 @@ class LocalPlatform {
             setup.image(),
             setup.audience(),
             setup.version(),
-            setup.guardVersion(),
             setup.memoryVersion(),
-            setup.maxBytes(),
             setup.execution());
     Instance actual;
     try {

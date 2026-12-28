@@ -26,33 +26,23 @@ public class AuditLog {
       String run,
       String box,
       Long policy,
-      Long guard,
       String request) {
-    public Context versions(long policyVersion, long guardVersion) {
-      return new Context(topic, user, session, run, box, policyVersion, guardVersion, request);
+    public Context versions(long policyVersion) {
+      return new Context(topic, user, session, run, box, policyVersion, request);
     }
   }
-
-  public record Hit(String rule, String action, long hits) {}
 
   public boolean hasExecutionDenial(String run) {
     return repository.denied(run);
   }
 
-  public List<Hit> hits(String topic, long version) {
-    return repository.hits(topic, version);
-  }
-
   private static final Set<String> FIELDS =
       Set.of(
           "phase",
-          "mode",
-          "scope",
-          "expected",
           "actual",
-          "candidate",
           "status",
           "audience",
+          "tool",
           "revision",
           "artifact_id",
           "delivery",
@@ -60,8 +50,7 @@ public class AuditLog {
           "channel",
           "count",
           "enabled",
-          "version",
-          "observe_version");
+          "version");
 
   public void append(
       Context c, String actor, String action, String outcome, Enum<?> rule, Map<String, ?> detail) {
@@ -84,26 +73,23 @@ public class AuditLog {
         outcome,
         rule == null ? null : rule.name(),
         c.policy(),
-        c.guard(),
         json.writeValueAsString(values));
   }
 
   public void configuration(String topic, Long version, String action, Map<String, ?> detail) {
     append(
-        new Context(
-            topic,
-            null,
-            null,
-            null,
-            null,
-            topic == null ? null : version,
-            topic == null ? version : null,
-            null),
+        new Context(topic, null, null, null, null, version, null),
         "ADMIN",
         action,
         "SUCCESS",
         null,
         detail);
+  }
+
+  public enum View {
+    TASK,
+    CONFIG,
+    EVENTS
   }
 
   public record Filter(
@@ -118,7 +104,12 @@ public class AuditLog {
       String outcome,
       Instant since,
       Instant until,
-      Boolean tasks) {}
+      View view,
+      Boolean expand) {
+    public Filter {
+      if (view == null) view = View.EVENTS;
+    }
+  }
 
   public record Event(
       String eventId,
@@ -134,7 +125,6 @@ public class AuditLog {
       String outcome,
       String rule,
       Long policyVersion,
-      Long guardVersion,
       JsonNode detail,
       Instant occurredAt,
       Instant createdAt) {}
@@ -155,6 +145,7 @@ public class AuditLog {
             null,
             null,
             null,
+            View.EVENTS,
             false),
         true,
         cursor);
@@ -170,7 +161,13 @@ public class AuditLog {
                     () ->
                         new io.github.orbit.ServiceExceptionControllerAdvice.ServiceException(
                             org.springframework.http.HttpStatus.UNPROCESSABLE_CONTENT));
-    var rows = repository.search(f, Boolean.TRUE.equals(f.tasks()), ascending, position);
+    var rows =
+        repository.search(
+            f,
+            f.view().name(),
+            f.view() != View.EVENTS && !Boolean.TRUE.equals(f.expand()),
+            ascending,
+            position);
     var events =
         rows.stream()
             .limit(100)
@@ -190,7 +187,6 @@ public class AuditLog {
                         e.outcome(),
                         e.rule(),
                         e.policyVersion(),
-                        e.guardVersion(),
                         json.readTree(e.detail()),
                         e.occurredAt(),
                         e.createdAt()))

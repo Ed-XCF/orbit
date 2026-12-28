@@ -3,14 +3,12 @@ package io.github.orbit.session;
 import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice;
 import io.github.orbit.sandbox.Engine;
-import io.github.orbit.sandbox.SimulationClock;
 import io.github.orbit.sandbox.SnapshotStore;
 import io.github.orbit.sandbox.SnapshotStore.Snapshot;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -31,11 +29,11 @@ import org.springframework.web.client.RestClientException;
 
 @Slf4j
 @Component
-@Profile({"local", "simulation"})
+@Profile("runtime")
 @RequiredArgsConstructor
 class RunWorker implements Runnable {
   @Component
-  @Profile({"local", "simulation"})
+  @Profile("runtime")
   @EnableScheduling
   @RequiredArgsConstructor
   @ConditionalOnProperty(name = "orbit.worker-enabled", matchIfMissing = true)
@@ -72,7 +70,6 @@ class RunWorker implements Runnable {
   private final RunTransitions transitions;
   private final RunRepository runs;
   private final SessionRepository bindings;
-  private final Optional<SimulationClock> simulation;
   private final Engine engine;
   private final SnapshotStore storage;
 
@@ -132,7 +129,7 @@ class RunWorker implements Runnable {
     var snapshot = storage.read(session.snapshotId(), session.sessionId());
     if (!session.engine().manifestId().equals(snapshot.engine())
         || snapshot.result() == Engine.Result.RUNNING
-        || (simulation.isEmpty() && !snapshot.files().containsKey("history/messages.json")))
+        || !snapshot.files().containsKey("history/messages.json"))
       throw new IOException("Incompatible history");
     return snapshot.files();
   }
@@ -198,13 +195,10 @@ class RunWorker implements Runnable {
         }
       }
       case RUNNING -> {
-        simulation.ifPresent(clock -> clock.advance(command));
         var status =
             engine.query(command, run.internalCursor()).orElseThrow(Engine.ExecutionUnknown::new);
         transitions.acknowledge(run, status);
-        if (status.result() == Engine.Result.RUNNING
-            && simulation.isEmpty()
-            && runs.due(run.runId())) {
+        if (status.result() == Engine.Result.RUNNING && runs.due(run.runId())) {
           var checkpoint =
               snapshot(run, session, "", Engine.Result.RUNNING, run.internalCursor(), List.of());
           transitions.checkpoint(run, storage.save(checkpoint));

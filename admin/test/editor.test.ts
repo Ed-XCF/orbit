@@ -2,11 +2,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
   newConfiguration,
+  syncServices,
   changes,
   readSkill,
   resourceErrors,
   withService,
-  effectiveExecution,
+  defaultExecution,
 } from "../src/model.ts"
 
 test("目录导入保留相对路径且拒绝缺少 SKILL.md 的目录", async () => {
@@ -19,13 +20,13 @@ test("目录导入保留相对路径且拒绝缺少 SKILL.md 的目录", async (
   await assert.rejects(() => readSkill([script]), /SKILL.md/)
 })
 test("发布摘要区别资源和运行设置，绑定中的换票程序不可删除", () => {
-  const current = newConfiguration("财务", "")
+  const current = newConfiguration("财务", "", "example")
   const draft = structuredClone(current)
   draft.resources.servers.push({
     name: "发票服务",
     audience: "invoice-mcp",
     helper: "corp",
-    endpoint: "mock://invoice-mcp",
+    endpoint: "https://example.com/invoice",
     tools: ["read"],
   })
   assert.match(resourceErrors(draft.resources) ?? "", /换票程序/)
@@ -47,7 +48,7 @@ test("修改某一 MCP 绑定的共享程序时保留其他服务的版本，移
     name: audience,
     audience,
     helper: "corp",
-    endpoint: "mock://" + audience,
+    endpoint: "https://example.com/" + audience,
     tools: ["query"],
   })
   const first = service("first")
@@ -69,16 +70,22 @@ test("修改某一 MCP 绑定的共享程序时保留其他服务的版本，移
   const removed = withService(modified, first.audience)
   assert.deepEqual(removed.helpers, [corp])
   assert.deepEqual(removed.servers, [other])
-  const builtin = withService(removed, other.audience, { ...other, helper: "" })
-  assert.deepEqual(builtin.helpers, [])
+  assert.match(resourceErrors({ ...removed, servers: [{ ...other, helper: "" }] }) ?? "", /换票程序/)
+  assert.deepEqual(withService(removed, other.audience).helpers, [])
   assert.equal(resources.servers[0].helper, "corp")
 })
 test("同一服务只修改换票脚本也计入 MCP 变更", () => {
-  const cfg = newConfiguration("采购", "")
+  const cfg = newConfiguration("采购", "", "example")
   cfg.resources = withService(
     cfg.resources,
     undefined,
-    { name: "查询", audience: "query", endpoint: "mock://query", tools: ["list"], helper: "" },
+    {
+      name: "查询",
+      audience: "query",
+      endpoint: "https://example.com/query",
+      tools: ["list"],
+      helper: "",
+    },
     { id: "", name: "查询换票", filename: "issue.py", content: "# v1" },
   )
   const program = cfg.resources.helpers[0]
@@ -89,33 +96,28 @@ test("同一服务只修改换票脚本也计入 MCP 变更", () => {
   assert.equal(changed.helpers[0].id, program.id)
   assert.deepEqual(changes(cfg, { ...cfg, resources: changed }), ["MCP 服务"])
 })
-test("执行护栏预览按交集、较小资源上限和较严动作计算", () => {
-  const global = {
-    network_hosts: ["ok.example.com", "api.example.com"],
-    cpu_cores: 2,
-    memory_mib: 1024,
-    max_processes: 80,
-    max_files: 250,
-    file_access: "READ_WRITE",
-    violation_action: "STOP",
-  } as const
+test("主题可独立设置执行护栏", () => {
   const local = {
     network_hosts: ["ok.example.com", "other.example.com"],
-    cpu_cores: 4,
-    memory_mib: 512,
-    max_processes: 100,
-    max_files: 200,
     file_access: "READ_ONLY",
-    violation_action: "DENY",
   } as const
-  assert.deepEqual(effectiveExecution(global, null), global)
-  assert.deepEqual(effectiveExecution(global, local), {
-    ...local,
-    network_hosts: ["ok.example.com"],
-    cpu_cores: 2,
-    max_processes: 80,
-    violation_action: "STOP",
-  })
-  const cfg = newConfiguration("采购", "")
+  assert.deepEqual(defaultExecution, { network_hosts: [], file_access: "READ_WRITE" })
+  const cfg = newConfiguration("采购", "", "example")
   assert.deepEqual(changes(cfg, { ...cfg, execution: local }), ["执行护栏"])
+})
+
+test("服务同步只保留原授权与当前目录的交集", () => {
+  const s = {
+    name: "订单",
+    audience: "orders",
+    tools: ["read", "refund"],
+    helper: "",
+    endpoint: "https://example.com/orders",
+  }
+  const previous = { servers: [s], skills: [], helpers: [] }
+  const updated = syncServices(previous, { ...previous, servers: [{ ...s, tools: ["read", "create"] }] })
+  assert.deepEqual(updated.resources.servers[0].tools, ["read"])
+  assert.match(updated.differences[0], /refund/)
+  assert.deepEqual(syncServices(previous, { ...previous, servers: [] }).resources.servers, [])
+  assert.deepEqual(s.tools, ["read", "refund"])
 })

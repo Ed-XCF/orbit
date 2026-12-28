@@ -54,12 +54,9 @@ def request(binding, path, body=None):
 
 def provision(folder, data):
     token = secrets.token_hex(32)
-    policy = data["instance"]["execution"]
     sandbox = Sandbox.create(
         timeout=600,
         metadata={"orbit": folder.name},
-        cpu_count=policy["cpu_cores"],
-        memory_mb=policy["memory_mib"],
     )
     binding = {"id": sandbox.sandbox_id, "token": token}
     try:

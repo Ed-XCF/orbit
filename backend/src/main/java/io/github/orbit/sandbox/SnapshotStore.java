@@ -25,11 +25,11 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
-@Profile({"local", "simulation"})
+@Profile("runtime")
 @RequiredArgsConstructor
 public class SnapshotStore {
   @Component
-  @Profile({"local", "simulation"})
+  @Profile("runtime")
   @ConfigurationProperties(prefix = "orbit")
   static class Storage {
     @Setter Path objectRoot;
@@ -203,6 +203,15 @@ public class SnapshotStore {
     var json = mapper.readTree(bytes(key));
     Snapshot snapshot;
     if (json.has("entries")) {
+      // Historical snapshots include sandbox quota samples retired from the engine contract.
+      if (json.path("metadata").path("probes")
+          instanceof tools.jackson.databind.node.ArrayNode probes) {
+        for (int i = probes.size() - 1; i >= 0; i--) {
+          switch (probes.get(i).path("operation").asString("")) {
+            case "CPU", "MEMORY", "PROCESSES", "FILES", "STORAGE" -> probes.remove(i);
+          }
+        }
+      }
       var manifest = mapper.treeToValue(json, Manifest.class);
       snapshot = manifest.metadata();
       if (!session.equals(snapshot.sessionId()) || manifest.entries().size() > 1000)

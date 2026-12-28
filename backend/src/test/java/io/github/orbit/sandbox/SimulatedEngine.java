@@ -15,7 +15,7 @@ class SimulatedEngine implements Engine, SimulationClock {
   private final ExecutionRepository executions;
 
   public EngineName name() {
-    return EngineName.SIMULATOR;
+    return EngineName.DSH_AGENT;
   }
 
   public boolean prepare(String box, Setup setup) {
@@ -27,19 +27,19 @@ class SimulatedEngine implements Engine, SimulationClock {
   }
 
   public Map<String, String> files(String box, Map<String, String> previous, String output) {
-    return Map.of("worktree/report.txt", output);
+    return Map.of("worktree/report.txt", output, "history/messages.json", "[]");
   }
 
   @Override
   public Report submit(Command command) {
     executions.start(command.runId(), command.sandboxId(), command.input());
-    return query(command, 0).orElseThrow();
+    return report(command, 0).orElseThrow();
   }
 
   @Override
   public Report cancel(Command command) {
     executions.cancel(command.runId(), command.sandboxId());
-    return query(command, 0).orElseThrow();
+    return report(command, 0).orElseThrow();
   }
 
   @Override
@@ -49,6 +49,11 @@ class SimulatedEngine implements Engine, SimulationClock {
 
   @Override
   public Optional<Report> query(Command command, long cursor) {
+    advance(command);
+    return report(command, cursor);
+  }
+
+  private Optional<Report> report(Command command, long cursor) {
     return executions
         .lookup(command.runId())
         .map(

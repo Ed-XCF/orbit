@@ -1,6 +1,8 @@
 """Exercise the admin console contract against the packaged service."""
 
 import json
+import demo
+from support import CLOUD
 
 from support import ADMIN, call, sql, submit, wait_sql
 
@@ -8,7 +10,9 @@ from support import ADMIN, call, sql, submit, wait_sql
 def console(cloud):
     path = "/admin/topics"
     call(path, expected=401)
-    catalog = call(path, token=ADMIN)["topics"]
+    listing = call(path, token=ADMIN)
+    assert listing["images"] == demo.IMAGES
+    catalog = listing["topics"]
     finance = next(item for item in catalog if item["topic_id"] == "finance")
     assert finance["active_version"] == 1 and "member_count" not in finance
     detail = call(path + "/finance", token=ADMIN)
@@ -18,19 +22,25 @@ def console(cloud):
         detail["configuration"]["resources"]["skills"][0]["files"]["SKILL.md"]
         == "核对发票"
     )
-    policies = call("/admin/policies", token=ADMIN)
-    assert policies["active_version"] == 2
-    assert "invoice-mcp" in policies["versions"][0]["audiences"]
-    sample = {"input": "", "output": "", "audience": "disabled"}
-    assert not call("/admin/policies/1/test", sample, token=ADMIN)["target_allowed"]
-    no_targets = {**policies["versions"][0], "version": 41, "audiences": []}
-    call("/admin/policies", no_targets, token=ADMIN, expected=201)
-    assert not call("/admin/policies/41/test", sample, token=ADMIN)["target_allowed"]
-    assert call("/admin/policies", token=ADMIN)["versions"][0]["audiences"] == []
-    print("PASS: authenticated topic catalog, current configuration and policies")
+    limits = call("/admin/capacity", token=ADMIN)
+    assert limits["max_active"] == 32 and limits["max_per_user"] == 4
+    call("/admin/capacity", limits, expected=401)
+    call("/admin/capacity", dict(limits, max_active=0), token=ADMIN, expected=422)
+    call("/admin/capacity", dict(limits, max_per_user=2), token=ADMIN)
+    call("/admin/capacity", limits, token=ADMIN, expected=409)
+    updated = call("/admin/capacity", token=ADMIN)
+    assert updated["max_per_user"] == 2
+    call("/admin/capacity", dict(limits, revision=updated["revision"]), token=ADMIN)
+    print("PASS: independent capacity limits, validation and stale edits")
 
     topic = path + "/budget"
     cfg = detail["configuration"]
+    call(
+        topic + "/draft",
+        dict(configuration=dict(cfg, image="not-configured")),
+        token=ADMIN,
+        expected=422,
+    )
     cfg["name"] = "预算复核"
     resources = cfg["resources"]
     resources["skills"].append(
@@ -40,28 +50,62 @@ def console(cloud):
             "files": {"SKILL.md": "比对差异", "scripts/main.py": "print('mock')"},
         }
     )
-    resources["helpers"] = [
-        {
-            "name": "企业换票",
-            "id": "exchange",
-            "filename": "token.py",
-            "content": "# exchange",
-        }
-    ]
+    resources["helpers"].append(dict(demo.PROGRAM, id="exchange", filename="token.py"))
+    endpoint = demo.services(CLOUD)["contract-mcp"]["endpoint"]
     server = {
         "name": "合同服务",
         "audience": "contract-mcp",
         "tools": ["read", "search"],
         "helper": "exchange",
-        "endpoint": "mock://contract-mcp",
+        "endpoint": endpoint,
     }
+    call("/admin/mcp", expected=401)
+    call(
+        "/admin/mcp/tools",
+        {"audience": "kefu-mcp", "endpoint": endpoint},
+        expected=401,
+    )
+    call(
+        "/admin/mcp/tools",
+        {"audience": "unknown", "endpoint": "https://unregistered.invalid/mcp"},
+        token=ADMIN,
+        expected=403,
+    )
+    registry = call("/admin/mcp", token=ADMIN)
+    catalog = registry["resources"]
+    catalog["servers"] = [
+        s for s in catalog["servers"] if s["audience"] != "contract-mcp"
+    ] + [server]
+    catalog["helpers"] = resources["helpers"]
+    for value in ["", "missing"]:
+        server["helper"] = value
+        call("/admin/mcp", registry, token=ADMIN, expected=422)
+    server["helper"] = "exchange"
+    for invalid in ["", "mock://contract-mcp"]:
+        server["endpoint"] = invalid
+        call("/admin/mcp", registry, token=ADMIN, expected=422)
+    server["endpoint"] = endpoint
+    call(
+        "/admin/mcp/tools",
+        {"audience": server["audience"], "endpoint": ""},
+        token=ADMIN,
+        expected=422,
+    )
+    call("/admin/mcp", registry, token=ADMIN)
+    call("/admin/mcp", registry, token=ADMIN, expected=409)
     resources["servers"].append(server)
     payload = {"configuration": cfg}
 
     def admin(action="", body=None, expected=200):
         return call(topic + action, body, token=ADMIN, expected=expected)
 
-    helper = resources["helpers"][0]
+    server["endpoint"] = "https://wrong.example.com/mcp"
+    admin("/draft", payload, 422)
+    server["endpoint"] = endpoint
+    server["tools"].append("delete")
+    admin("/draft", payload, 422)
+    server["tools"].pop()
+    helper = resources["helpers"][-1]
     program = helper["content"]
     helper["content"] = (
         "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
@@ -84,8 +128,8 @@ def console(cloud):
     publish = {
         "revision": saved["topic"]["revision"],
         "enabled": True,
-        "observe": False,
     }
+    admin("/publish", {**publish, "observe": True}, 422)
     admin("/publish", publish)
     admin("/publish", publish, 409)
     current = admin()
@@ -115,13 +159,15 @@ def console(cloud):
     readonly = cloud / box / "resources"
     assert (readonly / "skills/match/scripts/main.py").read_text() == "print('mock')"
     assert (readonly / "skills/match/नमस्ते.md").read_text() == "目录文件"
-    assert (readonly / "mcp/helpers/exchange/token.py").read_text() == "# exchange"
+    assert (readonly / "mcp/helpers/exchange/token.py").read_text() == demo.PROGRAM[
+        "content"
+    ]
     assert (
         json.loads((readonly / "mcp/config.json").read_text())["servers"]
         == resources["servers"]
     )
     blocked = submit(session, "调用工具 contract-mcp delete")
-    assert "run.failed" in call("/runs/" + blocked + "/events/stream")
+    assert "run.cancelled" in call("/runs/" + blocked + "/events/stream")
     payload["revision"] = admin()["topic"]["revision"]
     resources["servers"] = []
     resources["helpers"] = []
@@ -138,37 +184,13 @@ def console(cloud):
         "PASS: resource delivery, secondary MCP grant, denied tool, removal and rollback"
     )
 
-    # A stale editor must not switch a newer effective version when changing observation.
+    # A stale editor must not switch a newer effective version.
     status = admin()["topic"]
     admin("/active", {"version": 1, "enabled": True, "revision": status["revision"]})
     admin(
         "/active", {"version": 2, "enabled": False, "revision": status["revision"]}, 409
     )
-    restricted = {**no_targets, "version": 42, "audiences": ["invoice-mcp"]}
-    call("/admin/policies", restricted, token=ADMIN, expected=201)
-    active = "/admin/policies/active"
-    call(active, {"version": 42, "expected_version": 2}, token=ADMIN)
-    call(
-        active,
-        {"version": 2, "observe_version": 41, "expected_version": 2},
-        token=ADMIN,
-        expected=409,
-    )
-    print(
-        "PASS: stale topic and global actions reject changes after a concurrent switch"
-    )
-    try:
-        permitted = submit(session, "调用工具 invoice-mcp query")
-        assert "run.completed" in call("/runs/" + permitted + "/events/stream")
-        box = sql(f"select sandbox_id from orbit_run where run_id='{permitted}'")
-        allowed = json.loads((cloud / box / "resources/mcp/config.json").read_text())
-        assert [s["audience"] for s in allowed["servers"]] == ["invoice-mcp"]
-        assert not allowed["helpers"]
-        denied = submit(session, "调用工具 contract-mcp read")
-        assert "run.failed" in call("/runs/" + denied + "/events/stream")
-    finally:
-        call(active, {"version": 2}, token=ADMIN)
-    print("PASS: sandbox receives only the intersection of topic and enterprise grants")
+    print("PASS: stale topic edits rejected")
 
     pause = cloud / "pause"
     pause.touch()

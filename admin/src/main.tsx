@@ -1,3 +1,6 @@
+import { Textarea } from "@/components/ui/textarea"
+import { Input } from "@/components/ui/input"
+import { Button } from "@/components/ui/button"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
@@ -13,16 +16,24 @@ import {
   LoaderCircle,
   LogOut,
   Menu,
-  Monitor,
+  Waypoints,
   PanelLeft,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Gauge,
   UserRound,
   X,
 } from "lucide-react"
 import { apiFor, type Api } from "./api"
-import { newConfiguration, type Catalog, type Config, type Policies, type View } from "./model"
+import {
+  newConfiguration,
+  type Registry,
+  type Catalog,
+  type Config,
+  type Capacity,
+  type View,
+} from "./model"
 import {
   Brand,
   Dialog,
@@ -37,12 +48,10 @@ import {
   message,
 } from "./ui"
 import { TopicEditor } from "./TopicEditor"
-import { PoliciesPanel } from "./PoliciesPanel"
+import { CapacityPanel } from "./CapacityPanel"
+import { McpPanel } from "./McpPanel"
 import { AuditPanel } from "./AuditPanel"
-import "./theme.css"
-import "./panels.css"
-import "./login.css"
-import "./responsive.css"
+import "./styles.css"
 
 type Session = { api: Api; initial: Catalog }
 function App() {
@@ -96,7 +105,8 @@ function App() {
           <p>使用当前 Orbit 实例的管理员令牌登录。</p>
           <label htmlFor="token">管理员令牌</label>
           <div className="password">
-            <input
+            <Input
+              className="h-11 pr-11"
               id="token"
               name="token"
               type={visible ? "text" : "password"}
@@ -115,7 +125,7 @@ function App() {
             </button>
           </div>
           {error && <Problem text={error} />}
-          <button className="btn primary enter" disabled={busy}>
+          <Button size="lg" className="enter h-11" disabled={busy}>
             {busy ? (
               <LoaderCircle className="spinner" />
             ) : (
@@ -123,7 +133,7 @@ function App() {
                 进入控制台 <ArrowRight size={17} />
               </>
             )}
-          </button>
+          </Button>
           <small>
             <ShieldCheck size={15} />
             令牌仅保存在当前页面，刷新后需重新登录。
@@ -134,7 +144,13 @@ function App() {
   )
 }
 
-type Page = { catalog: Catalog; policies: Policies; detail?: View; live: Config | null }
+type Page = {
+  registry: Registry
+  catalog: Catalog
+  capacity: Capacity
+  detail?: View
+  live: Config | null
+}
 function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
   const [page, setPage] = useState<Page>()
   const [error, setError] = useState("")
@@ -146,7 +162,7 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
   const [notice, show] = useState("")
   const timer = useRef<number>(0)
   const request = useRef(0)
-  const defaultTopic = initial.topics.find((t) => t.topic_id === "finance") ?? initial.topics[0]
+  const defaultTopic = initial.topics[0]
   const [route, go] = useState(
     () => location.hash || (defaultTopic ? "#topics/" + defaultTopic.topic_id : "#topics"),
   )
@@ -161,17 +177,18 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
     setLoading(true)
     setError("")
     try {
-      const [catalog, policies, detail] = await Promise.all([
+      const [catalog, capacity, detail, registry] = await Promise.all([
         api.list(),
-        api.policies(),
+        api.capacity(),
         match ? api.read(match[1]) : undefined,
+        api.registry(),
       ])
       const live = detail?.topic.active_version
         ? detail.topic.has_draft
           ? await api.release(detail.topic.topic_id, detail.topic.active_version)
           : detail.configuration
         : null
-      if (seq === request.current) setPage({ catalog, policies, detail, live })
+      if (seq === request.current) setPage({ catalog, capacity, detail, live, registry })
     } catch (e) {
       if (seq === request.current) setError(message(e))
     } finally {
@@ -193,8 +210,9 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
     }
   }, [])
   const current = page?.detail?.topic
+  const mcp = route === "#mcp"
   const auditing = route === "#audit"
-  const global = route === "#policies"
+  const limitsPage = route === "#capacity"
   const topics = page?.catalog.topics ?? initial.topics
   const found = topics.filter((t) =>
     (t.name + " " + t.topic_id).toLowerCase().includes(filter.trim().toLowerCase()),
@@ -223,9 +241,17 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
             <Layers />
             主题管理
           </a>
-          <a href="#policies" onClick={() => toggle(false)} aria-current={global ? "page" : undefined}>
-            <ShieldCheck />
-            全局护栏
+          <a href="#mcp" onClick={() => toggle(false)} aria-current={mcp ? "page" : undefined}>
+            <Waypoints />
+            MCP 服务
+          </a>
+          <a
+            href="#capacity"
+            onClick={() => toggle(false)}
+            aria-current={limitsPage ? "page" : undefined}
+          >
+            <Gauge />
+            并发上限
           </a>
           <a href="#audit" onClick={() => toggle(false)} aria-current={auditing ? "page" : undefined}>
             <ClipboardList />
@@ -247,7 +273,7 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
               key={t.topic_id}
               aria-current={route === "#topics/" + t.topic_id ? "page" : undefined}
             >
-              <TopicIcon topic={t} />
+              <TopicIcon />
               <span className="cut" title={t.name}>
                 {t.name}
               </span>
@@ -282,10 +308,12 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
             <Menu />
           </button>
           <span className="divider" />
-          {auditing ? (
+          {mcp ? (
+            "MCP 服务"
+          ) : auditing ? (
             "审计中心"
-          ) : global ? (
-            "全局护栏"
+          ) : limitsPage ? (
+            "并发上限"
           ) : (
             <>
               <a href="#topics">主题管理</a>
@@ -298,10 +326,6 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
             </>
           )}
           <div className="spacer" />
-          <span className="env">
-            <Monitor size={14} />
-            本地模拟
-          </span>
           <button
             className="icon"
             title="刷新配置"
@@ -319,26 +343,30 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
           {error ? (
             <div className="stack">
               <Problem text={error} />
-              <button className="btn" onClick={() => void reload()}>
+              <Button variant="outline" onClick={() => void reload()}>
                 重新加载
-              </button>
+              </Button>
             </div>
           ) : !page || (loading && page.detail?.topic.topic_id !== route.split("/")[1]) ? (
             <div className="loading">
               <LoaderCircle className="spinner" />
               正在加载配置
             </div>
+          ) : mcp ? (
+            <McpPanel {...tools} registry={page.registry} />
           ) : auditing ? (
             <AuditPanel api={api} />
-          ) : global ? (
-            <PoliciesPanel {...tools} policies={page.policies} />
+          ) : limitsPage ? (
+            <CapacityPanel {...tools} capacity={page.capacity} />
           ) : page.detail ? (
             <TopicEditor
+              images={page.catalog.images}
               key={page.detail.topic.topic_id}
               {...tools}
+              registry={page.registry.resources}
               detail={page.detail}
               live={page.live}
-              policies={page.policies}
+              capacity={page.capacity}
             />
           ) : (
             <section>
@@ -349,15 +377,15 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
                     共 {topics.length} 个主题，{topics.filter((t) => t.enabled).length} 个已启用
                   </p>
                 </div>
-                <button className="btn primary" onClick={create}>
+                <Button onClick={create}>
                   <Plus />
                   新建主题
-                </button>
+                </Button>
               </div>
               <div className="catalog list">
                 {topics.map((t) => (
                   <a key={t.topic_id} href={"#topics/" + t.topic_id}>
-                    <TopicIcon topic={t} />
+                    <TopicIcon />
                     <div className="grow">
                       <strong>{t.name}</strong>
                       <small>{t.topic_id}</small>
@@ -379,6 +407,7 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
       {dialog === "guide" && <Guide close={() => popup(null)} />}
       {dialog === "create" && (
         <CreateTopic
+          image={(page?.catalog ?? initial).images[0]}
           close={() => popup(null)}
           save={async (id, config) => {
             await api.draft(id, config)
@@ -394,14 +423,16 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
 }
 
 function CreateTopic({
+  image,
   save,
   close,
 }: {
   close: () => void
+  image: string
   save: (id: string, c: Config) => Promise<void>
 }) {
   const [id, setId] = useState("")
-  const [cfg, set] = useState(newConfiguration("", ""))
+  const [cfg, set] = useState(newConfiguration("", "", image))
   return (
     <Dialog
       title="新建主题"
@@ -429,7 +460,7 @@ function CreateTopic({
       />
       <label className="field">
         <span>主题描述</span>
-        <textarea
+        <Textarea
           rows={3}
           value={cfg.description}
           maxLength={512}

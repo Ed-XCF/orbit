@@ -29,9 +29,9 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Modifying
   @Query(
       """
-      insert into orbit_release(topic_id,version,image,skills,audience,deny_input,deny_output,observe,max_active,max_bytes,
+      insert into orbit_release(topic_id,version,image,skills,audience,deny_input,deny_output,max_active,
        display_name,description,resources_id,mcp_grants,execution_json,created_at)
-      values(:topic,:version,:image,:skills,:audience,:input,:output,:observe,:maximum,:bytes,
+      values(:topic,:version,:image,:skills,:audience,:input,:output,:maximum,
        :name,:description,:resources,:mcp,:execution,now())
       on conflict do nothing
       """)
@@ -43,9 +43,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       String audience,
       String input,
       String output,
-      boolean observe,
       int maximum,
-      long bytes,
       String name,
       String description,
       String resources,
@@ -56,14 +54,12 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       update orbit_topic t set
-        policy_version=case when r.observe then t.policy_version else r.version end,
-        observe_version=case when r.observe then r.version end,
+        policy_version=r.version,
         revision=t.revision+1,enabled=:enabled
       from orbit_release r
       where t.topic_id=:topic and r.topic_id=t.topic_id and r.version=:version
       and (cast(:revision as bigint) is null or t.revision=:revision)
-      and (not r.observe or exists(select 1 from orbit_release active
-         where active.topic_id=:topic and active.version=t.policy_version and not active.observe))
+      and not r.draft_only
       """)
   int activate(String topic, long version, boolean enabled, Long revision);
 
@@ -80,7 +76,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       """
       update orbit_topic set draft_id=null,draft_name=null,draft_description=null,revision=revision+1
       where topic_id=:topic and revision=:revision and draft_id is not null and
-        (:publishing or exists(select 1 from orbit_release r where r.topic_id=:topic and r.version=orbit_topic.policy_version and not r.observe))
+        (:publishing or exists(select 1 from orbit_release r where r.topic_id=:topic and r.version=orbit_topic.policy_version and not r.draft_only))
       """)
   int clearDraft(String topic, long revision, boolean publishing);
 
@@ -91,8 +87,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       """
       select t.topic_id,coalesce(t.draft_name,r.display_name,t.topic_id) as name,
         coalesce(t.draft_description,r.description,'') as description,t.engine,t.enabled,
-        r.version as active_version,t.observe_version,t.draft_id is not null as has_draft,t.revision
-      from orbit_topic t left join orbit_release r on t.topic_id=r.topic_id and t.policy_version=r.version and not r.observe
+        r.version as active_version,t.draft_id is not null as has_draft,t.revision
+      from orbit_topic t left join orbit_release r on t.topic_id=r.topic_id and t.policy_version=r.version and not r.draft_only
       where t.engine='DSH_AGENT'
       """;
 
@@ -110,7 +106,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
 
   @Query(
       """
-      select version,coalesce(display_name,topic_id) as name,image,observe,created_at from orbit_release
+      select version,coalesce(display_name,topic_id) as name,image,draft_only,created_at from orbit_release
       where topic_id=:topic order by version desc
       """)
   List<TopicCatalog.Version> versions(String topic);
@@ -118,29 +114,25 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       select coalesce(display_name,topic_id) as name,description,image,resources_id,skills,audience,deny_input,
-        deny_output,max_active,max_bytes,execution_json from orbit_release where topic_id=:topic and version=:version
+        deny_output,max_active,execution_json from orbit_release where topic_id=:topic and version=:version
       """)
   Optional<TopicCatalog.Stored> release(String topic, long version);
 
   String ACCESS =
       """
       select t.engine,t.policy_version,t.block_output,r.image,r.skills,r.audience,r.resources_id,r.mcp_grants,
-        r.deny_input,r.deny_output,candidate.version as observe_version,
-        candidate.deny_input as observe_input,candidate.deny_output as observe_output,
-        candidate.audience as observe_audience,candidate.mcp_grants as observe_mcp_grants,
-        r.execution_json, candidate.execution_json as observe_execution_json, candidate.max_bytes as observe_max_bytes,
-        coalesce(r.max_active,32) as max_active,coalesce(r.max_bytes,8388608) as max_bytes
+        r.deny_input,r.deny_output,r.execution_json,
+        coalesce(r.max_active,32) as max_active
       from orbit_topic t
-      left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.observe
-      left join orbit_release candidate on candidate.topic_id=t.topic_id and candidate.version=t.observe_version
-      where t.topic_id=:topic and t.enabled and (t.engine='SIMULATOR' or r.version is not null)
+      left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.draft_only
+      where t.topic_id=:topic and t.enabled and r.version is not null
       """;
 
   @Query(
       """
       select count(*) from orbit_topic t
-      left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.observe
-      where t.topic_id in (:ids) and t.enabled and (t.engine='SIMULATOR' or r.version is not null)
+      left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.draft_only
+      where t.topic_id in (:ids) and t.enabled and r.version is not null
       """)
   int available(List<String> ids);
 
@@ -162,8 +154,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   List<String> memory(String topic, String user, long version);
 
   @Query(
-      "select image,skills,audience,resources_id,mcp_grants,max_bytes,execution_json from"
-          + " orbit_release where topic_id=:topic and version=:version and not observe")
+      "select image,skills,audience,resources_id,mcp_grants,execution_json from"
+          + " orbit_release where topic_id=:topic and version=:version and not draft_only")
   Optional<TopicAccess.Resources> resources(String topic, long version);
 
   // Assign versions in commit order for each user's memory, including the first entry.

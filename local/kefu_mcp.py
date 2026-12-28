@@ -6,24 +6,19 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 from execution import Denied
+import demo
 
-AUDIENCE = "kefu-mcp"
-TOOLS = {"order": "查询订单", "shipping": "查询物流", "refund": "查询退款"}
-ORDERS = {
-    "A1001": {
-        "order": "云朵随行杯，¥89.00，已发货。包裹正在运输中。",
-        "shipping": "包裹已到杭州转运中心，预计明天 18 点前送达。",
-        "refund": "商品已发货，可以在送达时拒收。仓库收到退件后，¥89.00 将原路退回。当前尚未发起退款。",
-    },
-    "A1002": {
-        "order": "轻旅收纳包，¥59.00，退货退款已完成。",
-        "shipping": "退货包裹已由上海仓签收。",
-        "refund": "¥59.00 已原路退回，请在支付平台的交易记录里查看。",
-    },
-}
-ASK_ORDER = "请告诉我订单号，例如 A1001 或 A1002。"
+CUSTOMER = json.loads((demo.ROOT / "customer.json").read_text())
+AUDIENCE = CUSTOMER["AUDIENCE"]
+SERVICE = demo.services("")[AUDIENCE]
+ENDPOINT = SERVICE["endpoint"]
+ADDRESS = urlsplit(ENDPOINT)
+TOOLS = {name: CUSTOMER["TOOLS"][name] for name in SERVICE["tools"]}
+ORDERS = CUSTOMER["ORDERS"]
+ASK_ORDER = CUSTOMER["ASK_ORDER"]
 ORDER = re.compile(r"(?<![A-Z0-9])[A-Z]?\d{4,}(?![A-Z0-9])")
 tickets = {}
 lock = threading.Lock()
@@ -34,13 +29,11 @@ class Mcp(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/mcp":
+        if self.path != ADDRESS.path:
             return self.send_error(404)
         key = self.headers.get("Authorization", "")
         with lock:
             grant = tickets.get(key)
-        if not grant or time.monotonic() >= grant[0]:
-            return self.send_error(401)
         length = int(self.headers.get("Content-Length", 0))
         if not 0 < length <= 8192:
             return self.send_error(400)
@@ -73,6 +66,8 @@ class Mcp(BaseHTTPRequestHandler):
                     ]
                 }
             elif method == "tools/call":
+                if not grant or time.monotonic() >= grant[0]:
+                    return self.send_error(401)
                 params = msg["params"]
                 tool = params["name"]
                 order = params["arguments"]["order_id"]
@@ -81,7 +76,7 @@ class Mcp(BaseHTTPRequestHandler):
                 text = (
                     f"订单 {order} · {ORDERS[order][tool]}"
                     if order in ORDERS
-                    else "没找到这个订单，请核对订单号。可试试 A1001 或 A1002。"
+                    else CUSTOMER["NOT_FOUND"]
                 )
                 result = {"content": [{"type": "text", "text": text}]}
                 print("客服 MCP", tool, flush=True)
@@ -100,7 +95,9 @@ class Mcp(BaseHTTPRequestHandler):
 
 
 def start():
-    server = ThreadingHTTPServer(("127.0.0.1", 18083), Mcp)
+    if ADDRESS.hostname != "127.0.0.1" or not ADDRESS.port:
+        raise ValueError("Customer fixture requires a loopback address and port")
+    server = ThreadingHTTPServer((ADDRESS.hostname, ADDRESS.port), Mcp)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
@@ -115,7 +112,7 @@ def lookup(ticket, tool, order):
         if number is not None:
             msg["id"] = number
         req = Request(
-            "http://127.0.0.1:18083/mcp",
+            ENDPOINT,
             json.dumps(msg).encode(),
             {
                 "Authorization": key,
@@ -150,7 +147,7 @@ def lookup(ticket, tool, order):
 
 def answer(prompt, history, execution, issue):
     if "人工" in prompt:
-        return "这里是模拟客服，无法转接真人。可以帮你查订单、物流和退款进度。"
+        return CUSTOMER["HUMAN"]
     order = ORDER.search(prompt.upper())
     intent = prompt
     if order and history and history[-1]["output"] == ASK_ORDER:
@@ -158,7 +155,7 @@ def answer(prompt, history, execution, issue):
     if not order and not re.search(
         "物流|快递|包裹|到|退|订单|发货|在哪|进度|钱|费用|价格|送达|几天", prompt
     ):
-        return "你好！我可以查订单、物流和退款。试试问我「A1001 到哪了？」"
+        return CUSTOMER["WELCOME"]
     for turn in reversed(history):
         if order:
             break
@@ -172,7 +169,7 @@ def answer(prompt, history, execution, issue):
     else:
         tool = "order"
     if not any(
-        s["audience"] == AUDIENCE and s["endpoint"] == "mock://" + AUDIENCE
+        s["audience"] == AUDIENCE and s["endpoint"] == ENDPOINT
         for s in execution.servers
     ):
         raise Denied("MCP")

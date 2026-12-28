@@ -2,12 +2,8 @@ package io.github.orbit;
 
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import jakarta.validation.Validator;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
-import jakarta.validation.constraints.Positive;
-import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Locale;
@@ -18,19 +14,20 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /** Effective limits for one sandbox. Business tools have their own grants. */
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties({
+  "cpu_cores",
+  "memory_mib",
+  "max_processes",
+  "max_files"
+})
 public record ExecutionPolicy(
     @NotNull @Size(max = 64)
         List<@NotNull @Size(max = 253) @Pattern(regexp = HOST) String> networkHosts,
-    @NotNull FileAccess fileAccess,
-    @Positive @Max(64) int cpuCores,
-    @Min(64) @Max(262144) int memoryMib,
-    @Positive @Max(4096) int maxProcesses,
-    @Positive @Max(999) int maxFiles,
-    @NotNull Action violationAction) {
+    @NotNull FileAccess fileAccess) {
   private static final String HOST =
       "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?";
   public static final ExecutionPolicy DEFAULTS =
-      new ExecutionPolicy(List.of(), FileAccess.READ_WRITE, 2, 2048, 128, 999, Action.DENY);
+      new ExecutionPolicy(List.of(), FileAccess.READ_WRITE);
 
   public enum FileAccess {
     NONE,
@@ -38,35 +35,18 @@ public record ExecutionPolicy(
     READ_WRITE
   }
 
-  public enum Action {
-    DENY,
-    STOP
-  }
-
   public enum Operation {
     CONNECT,
     MCP,
     READ,
-    WRITE,
-    CPU,
-    MEMORY,
-    PROCESSES,
-    FILES,
-    STORAGE
+    WRITE
   }
 
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties("amount")
   public record Probe(
-      @NotNull Operation operation,
-      @Size(max = 512) String target,
-      @PositiveOrZero long amount,
-      @Size(max = 128) String tool) {
+      @NotNull Operation operation, @Size(max = 512) String target, @Size(max = 128) String tool) {
     public void selfCheck() {
-      boolean named =
-          switch (operation) {
-            case READ, WRITE, CONNECT, MCP -> true;
-            default -> false;
-          };
-      if (named ? target == null || target.isBlank() : amount <= 0)
+      if (target == null || target.isBlank())
         throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     }
   }
@@ -79,15 +59,10 @@ public record ExecutionPolicy(
     if (topic == null) return this;
     return new ExecutionPolicy(
         networkHosts.stream().filter(topic.networkHosts::contains).toList(),
-        fileAccess.compareTo(topic.fileAccess) < 0 ? fileAccess : topic.fileAccess,
-        Math.min(cpuCores, topic.cpuCores),
-        Math.min(memoryMib, topic.memoryMib),
-        Math.min(maxProcesses, topic.maxProcesses),
-        Math.min(maxFiles, topic.maxFiles),
-        violationAction == Action.STOP ? Action.STOP : topic.violationAction);
+        fileAccess.compareTo(topic.fileAccess) < 0 ? fileAccess : topic.fileAccess);
   }
 
-  public boolean allows(Probe probe, long maxBytes, BiPredicate<String, String> permitsTool) {
+  public boolean allows(Probe probe, BiPredicate<String, String> permitsTool) {
     String path = probe.target();
     return switch (probe.operation()) {
       case MCP -> permitsTool.test(probe.target(), probe.tool());
@@ -98,11 +73,6 @@ public record ExecutionPolicy(
               && (probe.operation() == Operation.READ
                   ? fileAccess != FileAccess.NONE
                   : fileAccess == FileAccess.READ_WRITE);
-      case CPU -> probe.amount() <= cpuCores;
-      case MEMORY -> probe.amount() <= memoryMib;
-      case PROCESSES -> probe.amount() <= maxProcesses;
-      case FILES -> probe.amount() <= maxFiles;
-      case STORAGE -> probe.amount() <= maxBytes;
     };
   }
 
@@ -124,8 +94,8 @@ public record ExecutionPolicy(
       return policy;
     }
 
-    public ExecutionPolicy effective(String global, String topic) {
-      return (global == null ? DEFAULTS : read(global)).restrict(read(topic));
+    public ExecutionPolicy effective(String topic) {
+      return topic == null ? DEFAULTS : read(topic);
     }
   }
 }

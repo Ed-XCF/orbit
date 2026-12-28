@@ -26,20 +26,8 @@ public class TopicAccess {
       String mcpGrants,
       String denyInput,
       String denyOutput,
-      Long observeVersion,
-      String observeInput,
-      String observeOutput,
       int maxActive,
-      long maxBytes,
-      String executionJson,
-      String observeExecutionJson,
-      Long observeMaxBytes,
-      String observeAudience,
-      String observeMcpGrants) {
-    public boolean candidateAllows(String target, String tool) {
-      return McpGrants.permits(observeAudience, observeMcpGrants, target, tool);
-    }
-
+      String executionJson) {
     public boolean permits(String target, String tool) {
       return McpGrants.permits(audience, mcpGrants, target, tool);
     }
@@ -55,14 +43,6 @@ public class TopicAccess {
     public boolean deniesInput(String text) {
       return matches(denyInput, text);
     }
-
-    public boolean observesInput(String text) {
-      return matches(observeInput, text);
-    }
-
-    public boolean observesOutput(String text) {
-      return matches(observeOutput, text);
-    }
   }
 
   public record Resources(
@@ -71,12 +51,7 @@ public class TopicAccess {
       String audience,
       String resourcesId,
       String mcpGrants,
-      long maxBytes,
       String executionJson) {
-    public Resources restrictTo(String allowed) {
-      return new Resources(image, skills, allowed, resourcesId, mcpGrants, maxBytes, executionJson);
-    }
-
     public boolean includes(String target) {
       return audience != null
           && !audience.isEmpty()
@@ -92,7 +67,6 @@ public class TopicAccess {
             current.audience(),
             current.resourcesId(),
             current.mcpGrants(),
-            current.maxBytes(),
             current.executionJson())
         : topics.resources(topic, version).orElseThrow();
   }

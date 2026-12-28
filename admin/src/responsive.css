@@ -29,13 +29,6 @@
     gap: 10px;
     grid-template-columns: minmax(158px, 2fr) minmax(74px, 1fr) minmax(113px, 1.25fr) 72px 71px;
   }
-  .policies {
-    grid-template-columns: 150px minmax(0, 1fr);
-    gap: 20px;
-  }
-  .policies .section-title {
-    flex-wrap: wrap;
-  }
 }
 @media (max-width: 980px) {
   .workspace {
@@ -156,7 +149,7 @@
     font-size: 13.5px;
     gap: 4px;
   }
-  .btn {
+  [data-slot="button"] {
     padding: 0 12px;
     min-height: 39px;
   }
@@ -171,9 +164,6 @@
     width: auto;
     flex: 1;
     min-width: 0;
-  }
-  .resource-area .search input:not([type="checkbox"]) {
-    height: 39px;
   }
   .filters {
     width: 100%;
@@ -227,8 +217,7 @@
     align-items: flex-start;
     line-height: 1.5;
   }
-  .facts,
-  .policies .facts {
+  .facts {
     grid-template-columns: 104px minmax(0, 1fr);
   }
   .facts dt,
@@ -244,36 +233,6 @@
   .catalog a > svg {
     display: none;
   }
-  .policies {
-    grid-template-columns: minmax(0, 1fr);
-    margin-top: 20px;
-  }
-  .policy-list {
-    display: flex;
-    gap: 4px;
-    border: 0;
-    border-radius: 0;
-    overflow-x: auto;
-  }
-  .policy-list h3 {
-    display: none;
-  }
-  .policy-list button {
-    white-space: nowrap;
-    gap: 6px;
-    padding: 6px 12px;
-    width: auto;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    min-height: 40px;
-  }
-  .policies .actions {
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .policies .actions .btn {
-    padding: 0 10px;
-  }
   dialog header,
   dialog footer {
     padding: 13px 19px;
@@ -283,7 +242,6 @@
   }
 }
 @media (max-width: 540px) {
-  .env,
   .tabs svg {
     display: none;
   }
@@ -314,8 +272,7 @@
   .resource-area .search input::placeholder {
     font-size: 11px;
   }
-  .facts,
-  .policies .facts {
+  .facts {
     grid-template-columns: 91px minmax(0, 1fr);
   }
   .pair {

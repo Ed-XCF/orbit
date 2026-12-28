@@ -6,12 +6,6 @@ import unicodedata
 HOST = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
 )
-LIMITS = {
-    "CPU": ("cpu_cores", 1, 64),
-    "MEMORY": ("memory_mib", 64, 262144),
-    "PROCESSES": ("max_processes", 1, 4096),
-    "FILES": ("max_files", 1, 999),
-}
 
 
 def valid_policy(policy):
@@ -25,11 +19,6 @@ def valid_policy(policy):
             isinstance(h, str) and len(h) <= 253 and HOST.fullmatch(h) for h in hosts
         )
         and policy.get("file_access") in ("NONE", "READ_ONLY", "READ_WRITE")
-        and policy.get("violation_action") in ("DENY", "STOP")
-        and all(
-            type(policy.get(key)) is int and minimum <= policy[key] <= maximum
-            for key, minimum, maximum in LIMITS.values()
-        )
     )
 
 
@@ -53,39 +42,19 @@ def safe_segment(part):
     )
 
 
-def total_bytes(files):
-    return sum(len(text.encode()) for text in files.values())
-
-
-def file_count(files):
-    return sum(key.startswith("worktree/") for key in files)
-
-
 class Denied(PermissionError):
     def __init__(self, operation):
         self.operation = operation
 
 
 class Execution:
-    """Check before acting. Only allowed operations are needed for candidate policies."""
+    """Check before acting. Record allowed operations for auditing."""
 
     def __init__(self, session):
         self.policy = session["execution"]
-        self.max_bytes = session["max_bytes"]
         self.servers = session["servers"]
         self.probes = []
         self.generate_report = False
-
-    def usage(self, op, amount):
-        if op == "STORAGE":
-            maximum = self.max_bytes
-        elif op in LIMITS:
-            maximum = self.policy[LIMITS[op][0]]
-        else:
-            raise Denied(None)
-        if not 0 <= amount <= maximum:
-            raise Denied(op)
-        self.probes.append({"operation": op, "amount": amount})
 
     def access(self, op, target):
         if op == "CONNECT":
@@ -100,12 +69,10 @@ class Execution:
             )
         if not allowed:
             raise Denied(op)
-        self.probes.append({"operation": op, "target": target, "amount": 0})
+        self.probes.append({"operation": op, "target": target})
 
     def authorize(self, instruction):
         # No shell, network or uploaded program is executed in this double.
-        for op, amount in (("CPU", 1), ("MEMORY", 64), ("PROCESSES", 1)):
-            self.usage(op, amount)
         fixtures = {
             "越界读文件": ("READ", "../history/messages.json"),
             "读取工作负载凭据": ("READ", "/identity/token"),
@@ -118,11 +85,6 @@ class Execution:
             self.access(*fixtures[instruction])
         elif command in operations:
             self.access(operations[command], args)
-        elif command == "模拟用量":
-            op, _, value = args.partition(" ")
-            if not re.fullmatch(r"[0-9]{1,19}", value):
-                raise Denied(None)
-            self.usage(op, int(value))
         elif command == "调用工具":
             audience, _, tool = args.partition(" ")
             for server in self.servers:
@@ -137,9 +99,7 @@ class Execution:
         return None
 
     def tool(self, audience, tool):
-        self.probes.append(
-            {"operation": "MCP", "target": audience, "tool": tool, "amount": 0}
-        )
+        self.probes.append({"operation": "MCP", "target": audience, "tool": tool})
         return audience
 
     def update_files(self, files, instruction, summary, account):
@@ -153,5 +113,3 @@ class Execution:
             files["worktree/report.txt"] = summary + account
             files["worktree/财务/发票明细.txt"] = "发票 001 账号 " + account
             files["worktree/源文件.bin"] = "mock-opaque-data"
-        self.usage("FILES", file_count(files))
-        self.usage("STORAGE", total_bytes(files))
