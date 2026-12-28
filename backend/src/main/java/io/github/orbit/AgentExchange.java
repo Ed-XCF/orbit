@@ -24,7 +24,7 @@ public interface AgentExchange {
     CANCELLED
   }
 
-  record Setup(String sessionId, String agentSessionId, Mode mode) {}
+  record Setup(String sandboxId, String sessionId, String agentSessionId, Mode mode) {}
 
   record Ready(String sandboxId, String sessionId, String agentSessionId, boolean ready) {}
 

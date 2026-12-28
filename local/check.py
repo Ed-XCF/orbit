@@ -228,6 +228,9 @@ def scenario(root, restart):
     box = sql(f"select sandbox_id from orbit_run where run_id='{active}'")
     wait_sql(f"select internal_cursor from orbit_run where run_id='{active}'", "1")
     assert first_box != box
+    init = {"session_id": session, "agent_session_id": session, "mode": "RESUME"}
+    for payload in (init, dict(init, sandbox_id=first_box)):
+        call(f"/boxes/{box}/sessions", payload, token=INTERNAL, base=CLOUD, expected=409)
     claim.update(run_id=active, sandbox_id=box)
     assert call("/internal/verify", claim, token=IDENTITY)["allowed"]
     for field, value in {

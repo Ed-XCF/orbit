@@ -141,8 +141,8 @@ def install_resources(folder, resources):
         root.rename(target)
 
 
-def exchange(box, session, run):
-    # Identity derives the sandbox identity from its authenticated local binding.
+def exchange(folder, session, run):
+    box = read(folder / "ready.json")["sandbox_id"]
     claim = {
         "sandbox_id": box,
         "session_id": session["session_id"],
@@ -200,7 +200,7 @@ def execute(folder, run_id):
                 history,
                 execution,
                 lambda: exchange(
-                    folder.name, dict(session, audience=kefu_mcp.AUDIENCE), run_id
+                    folder, dict(session, audience=kefu_mcp.AUDIENCE), run_id
                 ),
             )
             with lock:
@@ -227,7 +227,7 @@ def execute(folder, run_id):
                 return
         account = (
             mcp(
-                exchange(folder.name, dict(session, audience=audience), run_id),
+                exchange(folder, dict(session, audience=audience), run_id),
                 audience,
             )
             if audience
@@ -444,7 +444,8 @@ class Cloud(BaseHTTPRequestHandler):
         initialized = folder / "ready.json"
         if tail == "sessions" and self.command == "POST":
             if (
-                data.get("session_id") != session["session_id"]
+                data.get("sandbox_id") != box
+                or data.get("session_id") != session["session_id"]
                 or data.get("agent_session_id") != session["session_id"]
                 or data.get("mode") not in ("NEW", "RESUME")
             ):
@@ -460,7 +461,7 @@ class Cloud(BaseHTTPRequestHandler):
                     {
                         "session_id": session["session_id"],
                         "agent_session_id": data["agent_session_id"],
-                        "sandbox_id": box,
+                        "sandbox_id": data["sandbox_id"],
                         "ready": True,
                     },
                 )

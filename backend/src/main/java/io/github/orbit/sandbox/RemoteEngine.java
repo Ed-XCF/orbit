@@ -41,6 +41,7 @@ class RemoteEngine implements Engine {
       if (!setup.warm()) {
         var init =
             new AgentExchange.Setup(
+                box,
                 setup.sessionId(),
                 setup.sessionId(),
                 setup.resume() ? AgentExchange.Mode.RESUME : AgentExchange.Mode.NEW);
