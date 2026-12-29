@@ -14,7 +14,22 @@ public final class ResourceValidation {
   private ResourceValidation() {}
 
   public static void check(TopicResources resources) {
-    long bytes = 0;
+    var git = resources.git();
+    if (git != null) {
+      require(resources.templates().isEmpty());
+      require(
+          validEndpoint(git.url())
+              && git.url().matches("https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9._~-]+)+/?"));
+      var uri = URI.create(git.url());
+      require(uri.getPort() != 0 && uri.getPort() <= 65535 && uri.normalize().equals(uri));
+      String branch = git.branch();
+      require(!branch.startsWith("-") && !branch.endsWith(".") && !branch.contains(".."));
+      for (var part : branch.split("/", -1))
+        require(
+            part.matches("[\\p{L}\\p{N}_.+-]+")
+                && !part.startsWith(".")
+                && !part.endsWith(".lock"));
+    }
     var ids = new HashSet<String>();
     for (var skill : resources.skills()) {
       require(ids.add(skill.id()) && !skill.files().getOrDefault("SKILL.md", "").isBlank());
@@ -27,7 +42,7 @@ public final class ResourceValidation {
           require(SandboxPath.validSegment(part) && !skill.files().containsKey(parent));
           parent = parent.isEmpty() ? part : parent + "/" + part;
         }
-        bytes += size(file.getValue());
+        checkText(file.getValue());
       }
     }
     for (var file : resources.templates().entrySet()) {
@@ -39,7 +54,6 @@ public final class ResourceValidation {
         byte[] raw = java.util.Base64.getDecoder().decode(file.getValue());
         require(java.util.Base64.getEncoder().encodeToString(raw).equals(file.getValue()));
         require(!Guardrails.embedsCredential(new String(raw, StandardCharsets.UTF_8)));
-        bytes += raw.length;
       } catch (IllegalArgumentException invalid) {
         throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
       }
@@ -47,7 +61,7 @@ public final class ResourceValidation {
     var helpers = new HashSet<String>();
     for (var helper : resources.helpers()) {
       require(helpers.add(helper.id()) && SandboxPath.validSegment(helper.filename()));
-      bytes += size(helper.content());
+      checkText(helper.content());
     }
     var audiences = new HashSet<String>();
     for (var server : resources.servers()) {
@@ -58,7 +72,6 @@ public final class ResourceValidation {
       require(new HashSet<>(server.tools()).size() == server.tools().size());
       require(validEndpoint(server.endpoint()));
     }
-    require(bytes <= 8388608);
   }
 
   static boolean validEndpoint(String value) {
@@ -75,9 +88,8 @@ public final class ResourceValidation {
     }
   }
 
-  private static long size(String text) {
+  private static void checkText(String text) {
     require(text.indexOf(0) < 0 && !Guardrails.embedsCredential(text));
-    return text.getBytes(StandardCharsets.UTF_8).length;
   }
 
   private static void require(boolean valid) {

@@ -102,7 +102,20 @@ def console(cloud, bucket):
     def admin(action="", body=None, expected=200):
         return call(topic + action, body, token=ADMIN, expected=expected)
 
-    initial = resources["templates"]
+    git = {"url": "https://git.example.com/team/docs.git", "branch": "release/v1"}
+    resources["git"] = git
+    admin("/draft", payload, 422)
+    initial = resources.pop("templates")
+    for invalid in [
+        dict(git, url="https://user@git.example.com/a"),
+        dict(git, url="http://git.example.com/a"),
+        dict(git, url=git["url"] + "?secret"),
+        dict(git, branch="-b"),
+        dict(git, branch="a..b"),
+    ]:
+        resources["git"] = invalid
+        admin("/draft", payload, 422)
+    del resources["git"]
     for invalid in ({"../escape": "AA=="}, {"bad": "!"}, {"a": "", "a/b": ""}):
         resources["templates"] = invalid
         admin("/draft", payload, 422)

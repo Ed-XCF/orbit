@@ -21,15 +21,23 @@ export ORBIT_CLAUDE_SETTINGS="$HOME/.claude/settings.json"
 local/edvabe/serve.sh preview
 ```
 
+预览处理提问前需要配置下方「提问相关性」中的三个决策模型环境变量。仅浏览控制台无需接入模型。
+
 预览在 Edvabe 沙箱中运行 dsh-agent。Claude Code 配置的 `env` 需要提供 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_MODEL` 和 `ANTHROPIC_AUTH_TOKEN`。独立模型容器持有真实密钥，沙箱只拿到临时令牌。对话、会话历史、技能说明和工具结果会发往 DeepSeek，可能产生费用。请仅使用测试数据。配置缺失时不会回退到模拟模型。
 
 预览自动启动 SeaweedFS 4.59，S3 端点为 `http://127.0.0.1:8333`，桶名为 `orbit`。数据保存在 Docker 命名卷，停止预览后保留存储服务。预览只使用分层对象目录，启动时会检查 PostgreSQL 引用的对象是否存在。若发现缺失，先确认挂载了正确的数据卷，再恢复配套备份。请一并备份 PostgreSQL、预览私有目录和 SeaweedFS 命名卷。
 
-[对象存储映射](docs/architecture.md#对象存储映射)以 `topics/{topicId}/` 为根。发布资源位于 `resources/{version}/`，包含 `skills/`、`mcp/` 和可选的 `templates/`。初始文件按原始字节的 SHA-256 存放，由版本索引保留相对路径。草稿独立放在 `resources/drafts/`。用户记忆保存在 `users/{userId}/memory/{version}/preferences.json`，同主题的多个会话共享。
+[对象存储映射](docs/architecture.md#对象存储映射)以 `topics/{topicId}/` 为根。发布资源位于 `resources/{version}/`，包含 `skills/`、`mcp/` 和可选的 `templates/`。本地上传的初始文件按原始字节的 SHA-256 存放，由版本索引保留相对路径。草稿独立放在 `resources/drafts/`。用户记忆保存在 `users/{userId}/memory/{version}/preferences.json`，同主题的多个会话共享。
 
 每个 `users/{userId}/sessions/{sessionId}/` 下，`history/` 按内容摘要保存不可变文件版本，`snapshots/` 保存完整路径清单和最终回执，`events/{runId}/{首序号}-{末序号}/` 保存事件包。查找文件时，从 PostgreSQL 已提交的快照摘要打开清单，按逻辑路径取得对应文件摘要。含特殊字符的标识使用 `~` 加无填充 Base64URL 编码。
 
-在「主题资源 → 管理初始文件」上传文件或文件夹，保存草稿并发布。新建和重建沙箱时将初始文件复制到工作区的 `templates/`，复用期间保留修改。工作区中的所有文件都随沙箱回收丢弃。Orbit 仅同步引擎历史，业务端通过 SSE 和事件回放获得经检查的文本，不支持文件导出。
+在「资源配置 → 管理初始文件」选择[初始文件来源](docs/architecture.md#初始文件来源)，保存草稿并发布。
+
+- 本地上传可选文件或文件夹，最多 256 个文件。文件随草稿提交，发布后按原始字节存储。
+- Git 仓库填写允许匿名读取的 HTTPS 仓库地址和分支（默认 `main`）。初始化拉取无需将仓库域名加入执行护栏，也不会自动授权 Agent 访问仓库。沙箱初始化时须能连通仓库。新建或重建沙箱时，沙箱浅克隆指定分支最新内容到工作区 `templates/`，移除 `.git`，不套仓库名目录。回滚主题不会回滚仓库提交。SeaweedFS 只保存来源配置。
+- Git 拉取由 Edvabe 沙箱直接执行，模拟模式不拉取。更新已有预览时重建沙箱镜像并重启本地适配器。默认隔离网络只允许访问该网络可达的服务，仓库证书须受镜像信任。重定向、认证、符号链接、子模块和拉取失败均会中止初始化。
+
+复用期间保留工作区修改，不重复拉取。工作区中的所有文件都随沙箱回收丢弃。Orbit 仅同步引擎历史，业务端通过 SSE 和事件回放获得经检查的文本，不支持文件导出。
 
 更新本地 Orbit 后台时，构建新 JAR 后执行 `kill -HUP "$(cat ~/.orbit/preview/backend.pid)"`。本地入口保持 18080，两个 JVM 交替使用 18084 和 18085。新实例就绪后接收新请求，旧实例等现有连接结束再退出。通过 `Orbit ready` 日志确认切换。仅适用于共享相同配置、数据库结构兼容的后台更新。整套预览重启会断开连接，下一轮消息发出前会根据模型配置重新绑定沙箱，未确认的任务不会自动重放。
 
@@ -53,11 +61,11 @@ local/edvabe/serve.sh preview
 
 1. 在「主题管理」创建主题，填写名称、稳定的主题 ID 和描述。主题默认未启用。
 2. 在侧栏「MCP 服务」填写唯一的 Audience 和服务地址，点击「获取工具清单」，然后上传换票程序或选择已有程序。修改共享程序会生成独立副本。在主题「资源配置」导入 Skill 或填写 SKILL.md，通过「添加资源 → MCP 服务」选择已注册的服务，在下拉框中搜索并勾选工具。
-3. 在「运行设置」选择本地批准的沙箱镜像和并发上限。在「主题护栏」设置输入和输出拦截词，查看、测试或收紧执行护栏。引擎固定为 dsh-agent，用户记忆按主题和用户自动管理。
+3. 在「运行设置」选择本地批准的沙箱镜像和并发上限。在「主题护栏」配置必填的提问相关性，按需设置输入和输出拦截词，查看、测试或收紧执行护栏。引擎固定为 dsh-agent，用户记忆按主题和用户自动管理。
 4. 资源与设置按主题共享草稿。检查「发布版本」中的变更范围后发布，首次发布自动启用主题，后续发布保留启用状态。打开「版本记录」查看历史文件，恢复成草稿或切换生效版本。在侧栏「并发上限」单独管理全局、每用户和每主题的并发上限。保存后对新任务生效。
 5. 发布并启用主题后，由业务系统决定向哪些用户提供服务。首次请求即可创建会话，无需在 Orbit 登记用户。停用期间不能发起业务请求或订阅事件，历史数据保留。
 
-初始文件支持二进制内容，Skill 和换票程序使用 UTF-8 文本，支持脚本与嵌套目录，每个 Skill 最多 256 个文件，主题文件合计不超过 8 MiB。请勿上传真实密钥。Orbit 按授权范围分发只读文件，服务地址、授权工具和换票程序均必填。仅在 Mock 回归模式下可用模拟指令 `调用工具 invoice-mcp query` 验证工具授权。
+初始文件支持二进制内容，Skill 和换票程序使用 UTF-8 文本，支持脚本与嵌套目录，每个 Skill 最多 256 个文件。上传与快照不设 8 MiB 总量上限。上传仍采用整份 JSON 草稿和 Base64 编码，实际容量受请求处理、内存和超时约束。请勿上传真实密钥。Orbit 按授权范围分发只读文件，服务地址、授权工具和换票程序均必填。仅在 Mock 回归模式下可用模拟指令 `调用工具 invoice-mcp query` 验证工具授权。
 
 ### 维护 MCP 服务
 
@@ -66,6 +74,24 @@ local/edvabe/serve.sh preview
 - 注册与授权分开。目录更新不会改写历史版本。主题通过「查看变更 → 同步到草稿」确认变更，自动取消已撤下的工具，不自动授权新工具。发布前再次核对绑定。撤销服务权限时，在相关主题移除服务并发布。需要立即暂停时先停用相关主题。
 - 本地演示使用 [服务与主题配置](local/fixtures/mcp.json) 和 [测试换票程序](local/fixtures/exchange.py)。本地引擎只加载部署者配置在 `local/fixtures/` 中的可信 Python 文件。绑定文件的内容须与该文件一致，不直接运行控制台上传的代码。程序通过 `exchange(verify, claim)` 调用身份核验，成功后返回五秒有效的演示票据。这个接口仅用于本地演示。
 - 已使用旧配置的环境需在服务目录补齐地址和换票程序，重新获取工具，再同步并发布相关主题。
+
+### 提问相关性
+
+在「主题护栏 → 编辑提问相关性」填写服务范围（必填），拖动两个滑块设置补充信息和放行的下限。保存草稿后发布生效，回滚时恢复对应版本的配置。允许保存未配置的草稿。缺少配置的版本无法发布、启用或回滚，存量版本须补齐并重新发布才能受理新请求。新建本地预览使用[客服、财务和合同预设](local/fixtures/topic-relevance.json)。
+
+Orbit 后端通过 System One 协议直接请求决策模型，所有主题共用以下部署配置。发布前应先验证服务可用性。未配置或调用失败时，所有主题暂停受理，返回 HTTP 503。
+
+| 环境变量 | 用途 |
+|---|---|
+| `ORBIT_DECISION_URL` | 完整 HTTPS 推理地址，不含查询参数和凭据。隔离验证允许 HTTP 回环地址 127.0.0.1 |
+| `ORBIT_DECISION_MODEL` | 服务商分配的模型标识 |
+| `ORBIT_DECISION_TOKEN` | 通过部署环境注入的 Bearer 令牌，仅供 Orbit 使用 |
+
+收到 `CLARIFY` 后，业务端沿用原会话号，用新的幂等键提交补充信息。Orbit 合并原问题与补充信息，放行后一起交给 Agent。每个问题最多澄清两次，累计最多 4096 个字符，首次提示后 15 分钟过期。以“换个话题”开头可主动结束上次澄清。
+
+服务端将当前提问、服务范围和最近至多两轮可交付对话发送到指定地址。请按企业数据处理要求选择端点。协议参考[腾讯云决策模型接口](https://www-sg.tencentcloud.com/document/product/1333/86126)和[百炼决策模型接口](https://www.alibabacloud.com/help/zh/model-studio/decision-model-api)。Orbit 无需新增网关。供应商的模型标识和授权方式由部署方确认。
+
+在本地测试环境运行 `python3 local/check.py --only relevance`，使用临时数据库 schema、SeaweedFS 和回环决策服务检查阈值、上下文、版本切换与客服响应。该测试验证协议和业务分流，分类准确率需用真实模型和标注样本另行评估。
 
 ### 试用执行护栏
 
@@ -150,6 +176,8 @@ docker build -t orbit:local .
 local/edvabe/serve.sh check
 ```
 
+本地 Edvabe 需要 Docker 支持在沙箱网络命名空间中用 `NET_ADMIN` 运行一次性 nftables 配置容器。Agent 不持有该权限。白名单按启动时解析的 IP 生效，共用 IP 的域名无法区分。Docker 内部网络本身仍需能访问仓库。
+
 脚本默认使用当前系统用户名、空密码和 `127.0.0.1:5432/postgres`，可用上文的三个数据库变量覆盖。只连接允许创建临时 schema 的测试库。已有 JAR 时直接复用，后端改动后请重新打包。首次运行需要下载 Go 和 Python 依赖。成功时输出 `PASS` 和三个不同的沙箱 ID。测试结束关闭本次服务并清理测试 schema 和容器，保留本地镜像和 Docker 内部网络以便重跑。
 
 默认复用本机 `orbit-dsh-agent:304c7a0`，也可通过 `DSH_IMAGE` 指向其他本地镜像。镜像需提供 Bun、`/usr/bin/envd`、`/app/src/main.ts http` 及依赖。若没有现成镜像，可用带 HTTP 入口的 dsh-agent 源码作为构建上下文，使用支持 HTTP 原生恢复的提交 `304c7a0` 或兼容版本，执行
@@ -186,7 +214,7 @@ uv run --no-project --with boto3==1.45.8 python local/check.py
 需要保留环境时，在空库按顺序执行以下命令。先确保 psql 与 JDBC 指向同一数据库。
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/006_execution.sql -f sql/007_audit.sql -f sql/008_enforced_policies.sql -f sql/009_mcp.sql -f sql/010_topic_guardrails.sql
+psql -X -v ON_ERROR_STOP=1 -f sql/001_orbit.sql -f sql/002_lifecycle.sql -f sql/003_guardrails.sql -f sql/004_admin.sql -f sql/006_execution.sql -f sql/007_audit.sql -f sql/008_enforced_policies.sql -f sql/009_mcp.sql -f sql/010_topic_guardrails.sql -f sql/012_topic_relevance.sql
 export SPRING_PROFILES_ACTIVE=local SERVER_ADDRESS=127.0.0.1
 export ORBIT_MOCK_ROOT="$(mktemp -d)"
 # 使用独立目录和空闲端口，可与客服预览同时运行。
@@ -222,7 +250,7 @@ kill "$mock_pid"
 
 **取消文件导出的版本升级。** 先停止接收新任务，等待正在执行的任务保存完成，再停止旧版节点。升级脚本会删除旧下载索引表，保留历史审计和不可变对象。同时更新 Orbit 和沙箱适配器，确保两端都只同步引擎历史。旧快照中的工作区条目会被忽略。
 
-已有管理控制台的库请先停写并备份数据库及对象目录，配置上述数据库环境变量，在仓库根目录执行 `python3 local/migrate_audit.py public /path/to/legacy/objects`，将 public 换成实际 schema。预览服务重启时自动执行同一升级。脚本补齐 006，校验独立审计对象和旧事件包的 SHA-256、编号与归属，依次执行 [007](sql/007_audit.sql)、[008](sql/008_enforced_policies.sql)、[009](sql/009_mcp.sql)、[010](sql/010_topic_guardrails.sql) 和 [011](sql/011_disable_file_export.sql)。009 增加全局服务目录。升级脚本从生效主题的资源快照合并已注册服务，遇到同一标识对应不同地址或认证程序时中止并提示冲突。008 保持当前生效版本，原观察版主题仅供查看或恢复为草稿，需重新发布才能生效。对象缺失或不匹配时先恢复原对象再重试。旧对象保留供事件回放，已升级库无需重跑 006。可用 `python3 local/audit_migration_check.py` 在临时 schema 验证升级。
+已有管理控制台的库请先停写并备份数据库及对象目录，配置上述数据库环境变量，在仓库根目录执行 `python3 local/migrate_audit.py public /path/to/legacy/objects`，将 public 换成实际 schema。预览服务重启时自动执行同一升级。脚本补齐 006，校验独立审计对象和旧事件包的 SHA-256、编号与归属，依次执行 [007](sql/007_audit.sql)、[008](sql/008_enforced_policies.sql)、[009](sql/009_mcp.sql)、[010](sql/010_topic_guardrails.sql)、[011](sql/011_disable_file_export.sql) 和 [012](sql/012_topic_relevance.sql)。009 增加全局服务目录。升级脚本从生效主题的资源快照合并已注册服务，遇到同一标识对应不同地址或认证程序时中止并提示冲突。008 保持当前生效版本，原观察版主题仅供查看或恢复为草稿，需重新发布才能生效。对象缺失或不匹配时先恢复原对象再重试。旧对象保留供事件回放，已升级库无需重跑 006。可用 `python3 local/audit_migration_check.py` 在临时 schema 验证升级。
 
 升级前请检查各主题的拦截词、出站域名、工作目录权限与 MCP 授权。010 保留生效的三项并发上限、MCP 目录和历史审计，删除全局护栏版本。原全局限制不会复制到主题。未配置执行护栏的主题默认禁止额外出站，工作目录可读写。
 

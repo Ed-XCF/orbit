@@ -1,3 +1,4 @@
+import { RelevanceEditor, RelevanceSummary } from "./Relevance"
 import { Textarea } from "@/components/ui/textarea"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Button } from "@/components/ui/button"
@@ -41,7 +42,14 @@ type Props = Actions & {
   live: Config | null
   capacity: Capacity
 }
-type Modal = "sync" | "info" | "publish" | "history" | "settings" | "rules" | "discard" | "toggle"
+const checks = {
+  deny_input: { title: "输入护栏", hint: "命中拦截词时拒绝提交。凭证检查始终生效。" },
+  relevance: { title: "提问相关性", hint: "根据服务范围判断是否放行、请用户补充信息或拒绝提问。" },
+  deny_output: { title: "输出护栏", hint: "命中拦截词时阻止交付。凭证检查始终生效。" },
+}
+type CheckKey = keyof typeof checks
+type EditMode = "info" | "settings" | CheckKey
+type Modal = "sync" | "publish" | "history" | "discard" | "toggle" | EditMode
 const tabs = {
   resources: [Layers, "资源配置"],
   settings: [SlidersHorizontal, "运行设置"],
@@ -182,21 +190,17 @@ export function TopicEditor({ images, registry, detail, live, api, reload, notif
       )}
       {tab === "rules" && (
         <>
-          <div className="section-title">
-            <div>
-              <h2>输入与输出护栏</h2>
-              <p>命中拦截词时阻止提交或交付。凭证检查始终生效。</p>
-            </div>
-            <Button variant="outline" onClick={() => open("rules")}>
-              <Pencil />
-              编辑护栏
-            </Button>
-          </div>
-          <ContentRules value={cfg} />
+          <CheckPanel kind="deny_input" config={cfg} open={open} />
+          <CheckPanel kind="relevance" config={cfg} open={open} />
           <ExecutionPanel api={api} config={cfg} draft={draft} save={save} />
+          <CheckPanel kind="deny_output" config={cfg} open={open} />
         </>
       )}
-      {(modal === "info" || modal === "settings" || modal === "rules") && (
+      {(modal === "info" ||
+        modal === "settings" ||
+        modal === "deny_input" ||
+        modal === "relevance" ||
+        modal === "deny_output") && (
         <EditConfig images={images} mode={modal} close={close} config={cfg} save={save} />
       )}
       {modal === "publish" && (
@@ -249,6 +253,7 @@ export function TopicEditor({ images, registry, detail, live, api, reload, notif
         <Dialog
           title={enabled ? "停用主题" : "启用主题"}
           danger={enabled}
+          disabled={!enabled && !live?.relevance}
           close={close}
           submit={enabled ? "确认停用" : "启用主题"}
           save={() =>
@@ -258,7 +263,9 @@ export function TopicEditor({ images, registry, detail, live, api, reload, notif
           <p>
             {enabled
               ? "停用期间，业务系统无法使用本主题。正在执行的任务会在检查到停用状态时停止，历史数据仍会保留。"
-              : "业务系统可再次使用本主题，生效版本为 v" + active + "。"}
+              : !live?.relevance
+                ? "当前版本缺少提问相关性。请先配置并发布新版本。"
+                : "业务系统可再次使用本主题，生效版本为 v" + active + "。"}
           </p>
         </Dialog>
       )}
@@ -285,44 +292,45 @@ function Limits({
     />
   )
 }
-type ContentPolicy = Pick<Config, "deny_input" | "deny_output">
 
-function ContentRules({ value }: { value: ContentPolicy }) {
-  return (
-    <dl className="content-rules">
-      {(["deny_input", "deny_output"] as const).map((key) => (
-        <div key={key}>
-          <dt>{key === "deny_input" ? "输入拦截词" : "输出拦截词"}</dt>
-          <dd>{value[key] || "未设置"}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-function Rules({
-  value,
-  onChange,
+function CheckPanel({
+  kind,
+  config,
+  open,
 }: {
-  value: ContentPolicy
-  onChange: (k: "deny_input" | "deny_output", v: string) => void
+  kind: CheckKey
+  config: Config
+  open?: (kind: CheckKey) => void
 }) {
+  const { title, hint } = checks[kind]
   return (
-    <>
-      {(["deny_input", "deny_output"] as const).map((k) => (
-        <Field
-          key={k}
-          label={k === "deny_input" ? "输入拦截词" : "输出拦截词"}
-          value={value[k]}
-          maxLength={256}
-          placeholder="可留空"
-          onChange={(e) => onChange(k, e.target.value)}
-        />
-      ))}
-      <small>每项按一个完整字符串匹配，留空不增加限制。凭证检查始终开启。</small>
-    </>
+    <section className={open && kind !== "deny_input" ? "mt-[30px]" : undefined}>
+      {open ? (
+        <div className="section-title flex-wrap">
+          <div>
+            <h2>{title}</h2>
+            <p>{hint}</p>
+          </div>
+          <Button variant="outline" onClick={() => open(kind)}>
+            <Pencil />
+            编辑{title}
+          </Button>
+        </div>
+      ) : (
+        <h3 className="mb-2">{title}</h3>
+      )}
+      {kind === "relevance" ? (
+        <RelevanceSummary value={config.relevance} />
+      ) : (
+        <dl className="execution-facts">
+          <dt>{kind === "deny_input" ? "输入拦截词" : "输出拦截词"}</dt>
+          <dd className="break-all">{config[kind] || "未设置"}</dd>
+        </dl>
+      )}
+    </section>
   )
 }
+
 function EditConfig({
   images,
   config,
@@ -334,13 +342,16 @@ function EditConfig({
   config: Config
   save: (c: Config) => Promise<void>
   close: () => void
-  mode: "info" | "rules" | "settings"
+  mode: EditMode
 }) {
   const [cfg, set] = useState(config)
   const update = (key: string, value: string | number) => set({ ...cfg, [key]: value })
   return (
     <Dialog
-      title={{ info: "编辑基本信息", settings: "运行设置", rules: "编辑主题护栏" }[mode]}
+      title={
+        mode === "info" ? "编辑基本信息" : mode === "settings" ? "运行设置" : "编辑" + checks[mode].title
+      }
+      disabled={mode === "relevance" && !cfg.relevance?.scope.trim()}
       save={() => save({ ...cfg, name: cfg.name.trim() })}
       close={close}
     >
@@ -376,8 +387,19 @@ function EditConfig({
           </label>
           <Limits value={cfg} onChange={update} />
         </>
+      ) : mode === "relevance" ? (
+        <RelevanceEditor value={cfg.relevance} change={(relevance) => set({ ...cfg, relevance })} />
       ) : (
-        <Rules value={cfg} onChange={update} />
+        <>
+          <Field
+            label={mode === "deny_input" ? "输入拦截词" : "输出拦截词"}
+            value={cfg[mode]}
+            maxLength={256}
+            placeholder="可留空"
+            onChange={(e) => update(mode, e.target.value)}
+          />
+          <small>按一个完整字符串匹配，留空不增加限制。凭证检查始终开启。</small>
+        </>
       )}
     </Dialog>
   )
@@ -407,7 +429,7 @@ function Publish({
       close={close}
       save={detail.topic.has_draft ? () => publish(enabled) : undefined}
       submit="确认发布"
-      disabled={blocked}
+      disabled={blocked || !config.relevance?.scope.trim()}
     >
       {!detail.topic.has_draft ? (
         <div className="hint">
@@ -427,6 +449,7 @@ function Publish({
                 ? "发布后新任务将使用此版本。收紧工具权限或执行护栏可能会中止正在执行的任务。"
                 : "发布后主题保持停用，可在运行设置中启用。"}
           </div>
+          {!config.relevance?.scope.trim() && <Problem text="请先在主题护栏中配置提问相关性。" />}
           {blocked && <Problem text="请先同步 MCP 服务目录。" />}
         </>
       )}
@@ -535,18 +558,23 @@ function ReleaseView({ config: c }: { config: Config }) {
       <div className="hint">
         {c.image}　并发 {c.max_active}
       </div>
-      <div>
-        输入拦截词　{c.deny_input || "无"}
-        <br />
-        输出拦截词　{c.deny_output || "无"}
-      </div>
+      <CheckPanel kind="deny_input" config={c} />
+      <CheckPanel kind="relevance" config={c} />
       <h3>执行护栏</h3>
       <ExecutionSummary value={c.execution ?? defaultExecution} />
+      <CheckPanel kind="deny_output" config={c} />
       <h3>
         <Box size={17} /> 资源清单
       </h3>
+      {c.resources.git && (
+        <p className="break-all">
+          初始文件 · {c.resources.git.url} · {c.resources.git.branch}
+        </p>
+      )}
       {Object.keys(c.resources.templates ?? {}).map((path) => (
-        <p className="break-all" key={path}>初始文件 · {path}</p>
+        <p className="break-all" key={path}>
+          初始文件 · {path}
+        </p>
       ))}
       {c.resources.skills.map((skill) => (
         <details key={skill.id}>

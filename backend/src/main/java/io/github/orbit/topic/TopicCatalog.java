@@ -2,6 +2,7 @@ package io.github.orbit.topic;
 
 import io.github.orbit.EngineName;
 import io.github.orbit.ExecutionPolicy;
+import io.github.orbit.Relevance;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
 import io.github.orbit.sandbox.ObjectKeys;
@@ -27,6 +28,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 class TopicCatalog {
   private final TopicRepository topics;
+  private final tools.jackson.databind.ObjectMapper json;
   private final io.github.orbit.guardrail.McpRegistry registry;
 
   @org.springframework.beans.factory.annotation.Value("${ORBIT_SANDBOX_IMAGES}")
@@ -84,6 +86,7 @@ class TopicCatalog {
 
   void publish(String topic, Publication publication) {
     var config = draft(topic, publication.revision());
+    if (config.relevance() == null) throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     requireImage(config.image());
     var resources = config.resources();
     io.github.orbit.guardrail.ResourceValidation.check(resources);
@@ -129,7 +132,8 @@ class TopicCatalog {
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
       @Positive int maxActive,
-      @Valid ExecutionPolicy execution) {}
+      @Valid ExecutionPolicy execution,
+      Relevance relevance) {}
 
   record Stored(
       String name,
@@ -141,7 +145,8 @@ class TopicCatalog {
       String denyInput,
       String denyOutput,
       int maxActive,
-      String executionJson) {
+      String executionJson,
+      String relevanceJson) {
     // Releases created through the original single-skill API have no resource manifest.
     TopicResources legacy() {
       return new TopicResources(List.of(skill(skills)), List.of(), List.of());
@@ -190,6 +195,7 @@ class TopicCatalog {
         r.denyInput(),
         r.denyOutput(),
         r.maxActive(),
-        policies.read(r.executionJson()));
+        policies.read(r.executionJson()),
+        r.relevanceJson() == null ? null : json.readValue(r.relevanceJson(), Relevance.class));
   }
 }

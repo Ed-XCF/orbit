@@ -17,6 +17,7 @@ record Run(
     String sessionId,
     Status status,
     String inputText,
+    int submittedOffset,
     String sandboxId,
     boolean dispatched,
     Engine.Result engineResult,
@@ -59,6 +60,7 @@ record Run(
   }
 
   enum Rule {
+    RELEVANCE,
     CREDENTIAL,
     TOPIC,
     INTERRUPTED,
@@ -108,7 +110,8 @@ record Run(
   }
 
   View replay(String input) {
-    if (!inputText.equals(input)) throw new ServiceException(HttpStatus.CONFLICT);
+    if (!inputText.substring(submittedOffset).equals(input))
+      throw new ServiceException(HttpStatus.CONFLICT);
     return view();
   }
 

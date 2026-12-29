@@ -4,6 +4,7 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 import io.github.orbit.EngineName;
+import io.github.orbit.Relevance.Decision;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.audit.AuditLog;
 import io.github.orbit.guardrail.Guardrails;
@@ -105,7 +106,9 @@ class SessionService {
       Block blockedReason,
       Long bindingVersion,
       Long memoryVersion,
-      String agentSessionId) {
+      String agentSessionId,
+      String clarifyJson,
+      Long clarifyUntil) {
     ObjectKeys.Session scope() {
       return new ObjectKeys.Session(topicId, userId, sessionId);
     }
@@ -172,7 +175,7 @@ class SessionService {
 
   record Created(String sessionId) {}
 
-  record Admission(Run.View view, boolean fresh, boolean rejected) {}
+  record Admission(Run.View view, boolean fresh, boolean rejected, Decision decision) {}
 
   static String id(String prefix) {
     return prefix + "_" + UUID.randomUUID().toString().replace("-", "");
@@ -204,12 +207,18 @@ class SessionService {
   }
 
   @Transactional(rollbackFor = Exception.class)
-  public Admission submit(String user, String id, String key, String input) {
+  public Admission submit(
+      String user, String id, String key, String input, RelevanceCheck.Check check) {
     var session = session(id, true);
     var policy = authorize(session, user, true);
     var previous = runs.previous(id, key);
-    if (previous.isPresent()) return new Admission(previous.get().replay(input), false, false);
-    if (guards.reject(input) || policy.deniesInput(input)) {
+    if (previous.isPresent())
+      return new Admission(previous.get().replay(input), false, false, null);
+    if (check != null && (check.version() != policy.policyVersion() || !check.current(session)))
+      throw new ServiceException(CONFLICT);
+    String prompt = check == null ? input : check.prompt();
+    if (guards.reject(prompt) || policy.deniesInput(prompt)) {
+      if (session.clarifyJson() != null) sessions.clarify(id, null, null);
       var rejected =
           new AuditLog.Context(
               session.topicId(), user, id, null, null, policy.policyVersion(), null);
@@ -218,15 +227,35 @@ class SessionService {
           "ORBIT",
           "INPUT_CHECK",
           "DENIED",
-          guards.reject(input) ? Run.Rule.CREDENTIAL : Run.Rule.TOPIC,
+          guards.reject(prompt) ? Run.Rule.CREDENTIAL : Run.Rule.TOPIC,
           Map.of());
       audit.append(rejected, "BACKEND", "RUN_SUBMIT", "DENIED", null, Map.of());
-      return new Admission(null, false, true);
+      return new Admission(null, false, true, null);
     }
     if (session.blockedReason() != null
         || runs.busy(id)
         || (session.sandboxId() != null && sessions.isUnknown(session.sandboxId())))
       throw new ServiceException(CONFLICT);
+    if (check == null
+        || (policy.relevanceJson() == null && check.result().decision() != Decision.UNAVAILABLE))
+      throw new ServiceException(CONFLICT);
+    if (check.result().decision() == Decision.CLARIFY) {
+      sessions.clarify(id, check.next(), check.expiry());
+    } else if (session.clarifyJson() != null
+        && (check.result().decision() != Decision.UNAVAILABLE || !check.joined())) {
+      sessions.clarify(id, null, null);
+    }
+    if (check.result().decision() != Decision.ALLOW) {
+      var rejected =
+          new AuditLog.Context(
+              session.topicId(), user, id, null, null, policy.policyVersion(), null);
+      var decision = check.result().decision();
+      var outcome = decision == Decision.UNAVAILABLE ? "FAILED" : "DENIED";
+      audit.append(
+          rejected, "ORBIT", "INPUT_CHECK", outcome, Run.Rule.RELEVANCE, check.result().detail());
+      audit.append(rejected, "BACKEND", "RUN_SUBMIT", outcome, null, Map.of());
+      return new Admission(null, false, true, decision);
+    }
     var limits = runs.quotaLock();
     if (runs.exhausted(
         user,
@@ -236,14 +265,22 @@ class SessionService {
         Math.min(policy.maxActive(), limits.maxPerTopic())))
       throw new ServiceException(HttpStatus.TOO_MANY_REQUESTS);
     String run = id("r");
-    runs.admit(run, id, MDC.get("requestId"), key, input, policy.policyVersion());
+    runs.admit(
+        run,
+        id,
+        MDC.get("requestId"),
+        key,
+        prompt,
+        prompt.length() - input.length(),
+        policy.policyVersion());
     var accepted =
         new AuditLog.Context(session.topicId(), user, id, run, null, policy.policyVersion(), null);
     audit.append(accepted, "BACKEND", "RUN_SUBMIT", "SUCCESS", null, Map.of());
-    audit.append(accepted, "ORBIT", "INPUT_CHECK", "ALLOWED", null, Map.of());
+    audit.append(
+        accepted, "ORBIT", "INPUT_CHECK", "ALLOWED", Run.Rule.RELEVANCE, check.result().detail());
     audit.append(accepted, "ORBIT", "RUN_QUEUE", "SUCCESS", null, Map.of());
     return new Admission(
-        new Run.View(run, id, Run.Status.QUEUED, Run.Delivery.PENDING, null), true, false);
+        new Run.View(run, id, Run.Status.QUEUED, Run.Delivery.PENDING, null), true, false, null);
   }
 
   Run find(String run, boolean lock) {

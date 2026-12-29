@@ -31,9 +31,9 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       insert into orbit_release(topic_id,version,image,skills,audience,deny_input,deny_output,max_active,
-       display_name,description,resources_id,mcp_grants,execution_json,created_at)
+       display_name,description,resources_id,mcp_grants,execution_json,relevance_json,created_at)
       values(:topic,:version,:image,:skills,:audience,:input,:output,:maximum,
-       :name,:description,:resources,:mcp,:execution,now())
+       :name,:description,:resources,:mcp,:execution,:relevance,now())
       on conflict do nothing
       """)
   int add(
@@ -49,7 +49,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       String description,
       String resources,
       String mcp,
-      String execution);
+      String execution,
+      String relevance);
 
   @Modifying
   @Query(
@@ -107,7 +108,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
 
   @Query(
       """
-      select version,coalesce(display_name,topic_id) as name,image,draft_only,created_at from orbit_release
+      select version,coalesce(display_name,topic_id) as name,image,
+        (draft_only or relevance_json is null) as draft_only,created_at from orbit_release
       where topic_id=:topic order by version desc
       """)
   List<TopicCatalog.Version> versions(String topic);
@@ -115,14 +117,14 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       select coalesce(display_name,topic_id) as name,description,image,resources_id,skills,audience,deny_input,
-        deny_output,max_active,execution_json from orbit_release where topic_id=:topic and version=:version
+        deny_output,max_active,execution_json,relevance_json from orbit_release where topic_id=:topic and version=:version
       """)
   Optional<TopicCatalog.Stored> release(String topic, long version);
 
   String ACCESS =
       """
       select t.engine,t.policy_version,t.block_output,r.image,r.skills,r.audience,r.resources_id,r.mcp_grants,
-        r.deny_input,r.deny_output,r.execution_json,
+        r.deny_input,r.deny_output,r.execution_json,r.relevance_json,
         coalesce(r.max_active,32) as max_active
       from orbit_topic t
       left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.draft_only

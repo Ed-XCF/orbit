@@ -129,3 +129,46 @@ test("初始文件的新增和删除计入发布范围", () => {
   assert.deepEqual(changes(before, after), ["初始文件"])
   assert.deepEqual(changes(after, before), ["初始文件"])
 })
+
+test("服务范围和分档阈值随主题版本发布", () => {
+  const current = newConfiguration("客服", "", "example")
+  const enabled = { ...current, relevance: { scope: "查询订单", clarify_min: 0.3, allow_min: 0.8 } }
+  assert.deepEqual(changes(current, enabled), ["提问相关性"])
+  assert.deepEqual(changes(enabled, { ...enabled, relevance: { ...enabled.relevance, allow_min: 0.9 } }), [
+    "提问相关性",
+  ])
+  assert.deepEqual(changes(enabled, current), ["提问相关性"])
+})
+
+test("输入和输出护栏分别计入发布范围", () => {
+  const base = newConfiguration("客服", "", "example")
+  assert.deepEqual(changes(base, { ...base, deny_input: "甲" }), ["输入护栏"])
+  assert.deepEqual(changes(base, { ...base, deny_output: "乙" }), ["输出护栏"])
+})
+
+test("Git 初始文件与上传互斥，分支变更进入发布摘要", () => {
+  const before = newConfiguration("财务", "", "image")
+  const git = { url: "https://git.example.com/finance.git", branch: "release/v1" }
+  const resources = { ...before.resources, git }
+  assert.equal(resourceErrors(resources), null)
+  assert.ok(resourceErrors({ ...resources, templates: { "a.txt": "YQ==" } }))
+  for (const url of ["http://git.example.com/a", "https://x@y.example.com/a", git.url + "?t=1"])
+    assert.ok(resourceErrors({ ...resources, git: { ...git, url } }))
+  for (const branch of ["-x", "bad..name", "a b", "foo.lock", "a//b"])
+    assert.ok(resourceErrors({ ...resources, git: { ...git, branch } }))
+  const after = { ...before, resources }
+  assert.deepEqual(changes(before, after), ["初始文件"])
+  assert.deepEqual(
+    changes(after, {
+      ...after,
+      resources: { ...resources, git: { ...git, branch: "main" } },
+    }),
+    ["初始文件"],
+  )
+})
+
+test("初始文件可以超过 8 MiB", () => {
+  const { resources } = newConfiguration("财务", "", "image")
+  resources.templates = { "large.xlsx": Buffer.alloc(9 * 1024 * 1024).toString("base64") }
+  assert.equal(resourceErrors(resources), null)
+})

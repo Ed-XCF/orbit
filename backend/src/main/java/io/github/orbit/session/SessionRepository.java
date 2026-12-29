@@ -15,6 +15,15 @@ interface SessionRepository extends Repository<SessionService.Session, String> {
       """)
   boolean readyFor(String box, String id, long version);
 
+  @Modifying
+  @Query(
+      "update orbit_session set clarify_json=:pending,clarify_until=:expiry where session_id=:id")
+  void clarify(String id, String pending, Long expiry);
+
+  @Modifying
+  @Query("update orbit_session set clarify_json=null,clarify_until=null where clarify_until<=:now")
+  void expire(long now);
+
   @Query("select * from orbit_session where session_id=:id")
   Optional<SessionService.Session> read(String id);
 

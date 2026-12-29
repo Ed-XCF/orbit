@@ -74,6 +74,7 @@ def main(model):
             "008_enforced_policies.sql",
             "009_mcp.sql",
             "010_topic_guardrails.sql",
+            "012_topic_relevance.sql",
         ):
             support.sql(Path("sql", script).read_text())
         schema_file.write_text(support.SCHEMA)
@@ -129,7 +130,11 @@ def run_services(env, model, s3, fresh, token, token_file, demo):
             processes.append(
                 subprocess.Popen(
                     args,
-                    env=dict(env, **model)
+                    env={
+                        k: v
+                        for k, v in dict(env, **model).items()
+                        if not k.startswith("ORBIT_DECISION_")
+                    }
                     if args[0] == sys.executable
                     else dict(env, **s3, ORBIT_PREVIEW_ROOT=str(token_file.parent)),
                 )

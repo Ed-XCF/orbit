@@ -17,7 +17,14 @@ public record TopicResources(
     @com.fasterxml.jackson.annotation.JsonInclude(
             com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
         @Size(max = 256)
-        Map<@NotBlank @Size(max = 480) String, @NotNull @Size(max = 11184812) String> templates) {
+        Map<@NotBlank @Size(max = 480) String, @NotNull String> templates,
+    @com.fasterxml.jackson.annotation.JsonInclude(
+            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        @Valid
+        Git git) {
+  public record Git(
+      @NotBlank @Size(max = 512) String url, @NotBlank @Size(max = 255) String branch) {}
+
   public TopicResources {
     templates =
         templates == null
@@ -26,7 +33,7 @@ public record TopicResources(
   }
 
   public TopicResources(List<Skill> skills, List<Server> servers, List<Helper> helpers) {
-    this(skills, servers, helpers, Map.of());
+    this(skills, servers, helpers, Map.of(), null);
   }
 
   private static final String ID = "[a-z0-9_-]{1,128}";

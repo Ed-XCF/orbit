@@ -110,13 +110,20 @@ function usePage(api: Api, query: string, refresh = 0) {
   return { page, error }
 }
 const ruleNames: Record<string, string> = {
+  RELEVANCE: "提问相关性",
   CREDENTIAL: "敏感凭证",
   TOPIC: "主题护栏",
+}
+const decisionNames: Record<string, string> = {
+  CLARIFY: "请补充信息",
+  DENY: "超出服务范围",
+  UNAVAILABLE: "相关性检查不可用",
+  ALLOW: "放行",
 }
 function Outcome({ event: e, final = false }: { event: AuditEvent; final?: boolean }) {
   const status =
     final && !e.run_id
-      ? "输入拦截"
+      ? (decisionNames[String(e.detail.decision)] ?? "输入拦截")
       : final && e.detail.delivery === "BLOCKED"
         ? "输出拦截"
         : final || e.action === "RUN_FINISH"
@@ -241,6 +248,9 @@ function TaskStep({
     : [
         !operation && e.rule && (ruleNames[e.rule] ?? e.rule),
         version != null && `v${version}`,
+        typeof e.detail.probability === "number" &&
+          `相关性 ${Number((e.detail.probability * 100).toFixed(2))}%`,
+        decisionNames[String(e.detail.decision)],
         e.detail.audience,
         e.detail.tool,
         !request && terms[String(e.detail.phase)],

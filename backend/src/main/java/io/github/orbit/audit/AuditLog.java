@@ -40,6 +40,10 @@ public class AuditLog {
       Set.of(
           "phase",
           "actual",
+          "decision",
+          "probability",
+          "clarify_min",
+          "allow_min",
           "status",
           "audience",
           "tool",

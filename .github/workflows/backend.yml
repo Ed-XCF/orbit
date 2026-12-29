@@ -50,6 +50,8 @@ jobs:
         working-directory: local
       - run: python3 local/check.py
         working-directory: .
+      - run: python3 local/check.py --only relevance
+        working-directory: .
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: admin
       - run: python3 local/check.py --only browser

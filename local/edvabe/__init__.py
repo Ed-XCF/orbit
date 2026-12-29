@@ -2,10 +2,13 @@
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import secrets
 import shlex
+import subprocess
 import time
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -67,10 +70,10 @@ ROUTE = {
 }
 
 
-# dsh-agent reads its provider configuration only at process startup.
+# Rebuild old sandboxes without the agent egress filter on the next dispatch.
 MODEL_BINDING = hashlib.sha256(
     json.dumps(
-        ["native-v1", ROUTE, None if OFFLINE else os.environ["ORBIT_MODEL_TOKEN"]],
+        ["native-v2", ROUTE, None if OFFLINE else os.environ["ORBIT_MODEL_TOKEN"]],
         sort_keys=True,
     ).encode()
 ).hexdigest()
@@ -184,7 +187,91 @@ def allocate(folder):
     return Sandbox.create(timeout=600, metadata={"orbit": folder.name})
 
 
-def provision(folder, files, session, access, memory):
+class TemplateCloneError(ValueError):
+    pass
+
+
+def clone_templates(sandbox, root, source):
+    url, branch = source["url"], source["branch"]
+    if not re.fullmatch(
+        r"https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9._~-]+)+/?", url
+    ):
+        raise ValueError("Git origin is not allowed")
+    # No interactive prompts, credential helpers, redirects, submodules or checkout hooks.
+    sandbox.commands.run(
+        """
+        set -eu
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+        export GIT_ALLOW_PROTOCOL=https
+        git check-ref-format --branch "$BRANCH" >/dev/null
+        timeout 20 git -c credential.helper= -c http.followRedirects=false clone \\
+          --quiet --depth 1 --single-branch --no-tags --no-checkout --branch "$BRANCH" -- "$REPO" templates
+        cd templates
+        test "$(git symbolic-ref HEAD)" = "refs/heads/$BRANCH"
+        git ls-tree -r HEAD > .git/tree
+        if grep -Eq '^(120000|160000) ' .git/tree; then exit 1; fi
+        git -c core.hooksPath=/dev/null reset --hard --quiet HEAD
+        rm -rf -- .git
+        """,
+        cwd=root,
+        envs={"BRANCH": branch, "REPO": url},
+        timeout=24,
+    )
+
+
+def restrict_egress(sandbox, hosts):
+    # Apply rules from a short-lived Docker helper. The sandbox never gets NET_ADMIN.
+    rules = [
+        "table inet orbit {",
+        "chain output {",
+        "type filter hook output priority mangle; policy accept;",
+        'meta skuid != "bun" accept',
+        "ct state established,related accept",
+        "ip daddr 127.0.0.11 udp dport 53 accept",
+        "ip daddr 127.0.0.11 tcp dport 53 accept",
+    ]
+    model = "127.0.0.1" if OFFLINE else "orbit-model"
+    names = shlex.join([model, *hosts])
+    resolved = sandbox.commands.run(
+        f'for name in {names}; do getent ahosts "$name" | '
+        """awk -v name="$name" '$2 == "STREAM" {print name, $1}'; done""",
+        timeout=5,
+    )
+    for line in resolved.stdout.splitlines():
+        name, address = line.split()
+        ip = ipaddress.ip_address(address)
+        family = "ip" if ip.version == 4 else "ip6"
+        ports = "" if name in hosts else " tcp dport 8790"
+        rules.append(f"{family} daddr {ip}{ports} accept")
+    rules.extend(["reject", "}", "}"])
+    try:
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-i",
+                "--cap-drop=ALL",
+                "--cap-add=NET_ADMIN",
+                "--network",
+                "container:" + sandbox.sandbox_id,
+                "--entrypoint",
+                "nft",
+                "orbit-dsh:local",
+                "-f",
+                "-",
+            ],
+            input="\n".join(rules) + "\n",
+            text=True,
+            timeout=8,
+            check=True,
+        )
+    except subprocess.SubprocessError as error:
+        raise OSError("Cannot apply sandbox egress policy") from error
+
+
+def provision(folder, files, session, execution, memory, git=None):
+    access = execution["file_access"]
     if not safe_segment(session):
         raise ValueError("Invalid session")
     resume_state(files)
@@ -203,6 +290,11 @@ def provision(folder, files, session, access, memory):
         if access == "NONE":
             sandbox.files.make_dir(HOME + "empty")
         sandbox.files.make_dir(root)
+        if git:
+            try:
+                clone_templates(sandbox, root, git)
+            except FAILURES as error:
+                raise TemplateCloneError("Git initialization failed") from error
         for name, value in files.items():
             if name.startswith("history/"):
                 sandbox.files.write(
@@ -222,6 +314,7 @@ def provision(folder, files, session, access, memory):
         sandbox.files.write(HOME + "memory/MEMORY.md", "preferences.md\nfacts.md\n")
         sandbox.files.write(HOME + "memory/preferences.md", memory)
         sandbox.files.write(HOME + "memory/facts.md", "")
+        restrict_egress(sandbox, execution["network_hosts"])
         isolate(sandbox, access, root)
         restore_native(sandbox, session)
         if OFFLINE:

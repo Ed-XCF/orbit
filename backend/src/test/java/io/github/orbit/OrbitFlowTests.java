@@ -3,6 +3,7 @@ package io.github.orbit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.github.orbit.guardrail.DecisionModel;
 import io.github.orbit.sandbox.Engine;
 import io.github.orbit.sandbox.MemoryObjects;
 import io.github.orbit.sandbox.ObjectStore;
@@ -269,6 +270,19 @@ class OrbitFlowTests {
     }
   }
 
+  @TestBean DecisionModel decisionModel;
+
+  static DecisionModel decisionModel() {
+    return new DecisionModel(new JsonMapper(), "", "", "") {
+      @Override
+      public Result evaluate(
+          String config, String input, List<java.util.Map<String, String>> history) {
+        return new Result(
+            Relevance.Decision.ALLOW, java.util.Map.of("decision", Relevance.Decision.ALLOW));
+      }
+    };
+  }
+
   @TestBean ObjectStore storage;
 
   static MemoryObjects storage() {
@@ -291,7 +305,8 @@ class OrbitFlowTests {
               "007_audit.sql",
               "008_enforced_policies.sql",
               "009_mcp.sql",
-              "010_topic_guardrails.sql")) {
+              "010_topic_guardrails.sql",
+              "012_topic_relevance.sql")) {
         statement.execute(Files.readString(Path.of("../sql", file)));
       }
       statement.execute(Files.readString(Path.of("src/test/resources/simulation.sql")));

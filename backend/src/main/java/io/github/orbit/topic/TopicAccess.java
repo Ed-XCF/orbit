@@ -28,7 +28,8 @@ public class TopicAccess {
       String denyInput,
       String denyOutput,
       int maxActive,
-      String executionJson) {
+      String executionJson,
+      String relevanceJson) {
     public boolean permits(String target, String tool) {
       return McpGrants.permits(audience, mcpGrants, target, tool);
     }

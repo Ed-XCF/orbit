@@ -28,6 +28,9 @@ public class PublishedObjects {
       byte[] bytes = Base64.getDecoder().decode(entry.getValue());
       templates.put(entry.getKey(), objects.store(prefix + "templates/", bytes));
     }
+    if (resources.git() != null)
+      objects.putVerified(
+          prefix + "templates/git-" + key, mapper.writeValueAsBytes(resources.git()));
     if (!templates.isEmpty())
       objects.putVerified(prefix + "templates/index-" + key, mapper.writeValueAsBytes(templates));
     objects.putVerified(prefix + "skills/" + key, mapper.writeValueAsBytes(resources.skills()));
@@ -55,7 +58,10 @@ public class PublishedObjects {
         templates.put(entry.getKey(), Base64.getEncoder().encodeToString(bytes));
       }
     }
-    var resources = new TopicResources(List.of(skills), mcp.servers(), mcp.helpers(), templates);
+    var descriptor = index == null ? objects.optional(prefix + "templates/git-" + key) : null;
+    var git = descriptor == null ? null : mapper.readValue(descriptor, TopicResources.Git.class);
+    var resources =
+        new TopicResources(List.of(skills), mcp.servers(), mcp.helpers(), templates, git);
     if (!key.equals(objects.fingerprint(resources))) throw new IOException("Corrupt resources");
     return resources;
   }

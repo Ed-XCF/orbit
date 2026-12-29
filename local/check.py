@@ -60,6 +60,8 @@ def administration():
         "max_active": 1,
     }
     call(topic + "/releases", {**release, "observe": True}, token=ADMIN, expected=422)
+    call(topic + "/releases", release, token=ADMIN, expected=422)
+    release["relevance"] = demo.RELEVANCE["finance"]
     call(topic + "/releases", release, token=ADMIN, expected=201)
     call(topic + "/active", {"version": 1, "enabled": True}, token=ADMIN)
     session = call("/sessions", {"topic_id": "review"}, expected=201)["session_id"]
@@ -258,7 +260,7 @@ def scenario(root, restart, bucket):
     # Test immutable release changes while a box is still warm.
     clone_resources(bucket, "finance")
     sql(
-        "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants) select topic_id,2,image,'新技能',audience,resources_id,mcp_grants from orbit_release where topic_id='finance' and version=1;update orbit_topic set policy_version=2 where topic_id='finance';commit"
+        "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants,relevance_json) select topic_id,2,image,'新技能',audience,resources_id,mcp_grants,relevance_json from orbit_release where topic_id='finance' and version=1;update orbit_topic set policy_version=2 where topic_id='finance';commit"
     )
     fresh = submit(session, "加载新版")
     assert "新技能" in call("/runs/" + fresh + "/events/stream")
@@ -333,7 +335,7 @@ def scenario(root, restart, bucket):
     assert sql(f"select count(*) from orbit_resolution where run_id='{lost}'") == "1"
     clone_resources(bucket, "contracts")
     sql(
-        "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants) select topic_id,2,'unknown','示例',audience,resources_id,mcp_grants from orbit_release where topic_id='contracts' and version=1;update orbit_topic set policy_version=2 where topic_id='contracts';commit"
+        "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants,relevance_json) select topic_id,2,'unknown','示例',audience,resources_id,mcp_grants,relevance_json from orbit_release where topic_id='contracts' and version=1;update orbit_topic set policy_version=2 where topic_id='contracts';commit"
     )
     invalid = submit(other, "镜像未批准")
     assert "run.failed" in call("/runs/" + invalid + "/events/stream")
@@ -363,6 +365,7 @@ if __name__ == "__main__":
             "scenario",
             "edvabe",
             "races",
+            "relevance",
         ],
     )
     only = parser.parse_args().only
@@ -405,13 +408,27 @@ if __name__ == "__main__":
                 "008_enforced_policies.sql",
                 "009_mcp.sql",
                 "010_topic_guardrails.sql",
+                "012_topic_relevance.sql",
             ):
                 sql(Path("sql", file).read_text())
+            import relevance_check
+
+            decision = relevance_check.start(env)
+            decision.score = 0.95
             if Path("local/cloud.py").exists():
                 processes.append(
                     subprocess.Popen(
-                        [sys.executable, "local/cloud.py"],
-                        env={k: v for k, v in env.items() if k not in s3},
+                        [
+                            sys.executable,
+                            "local/edvabe_check.py"
+                            if only == "edvabe"
+                            else "local/cloud.py",
+                        ],
+                        env={
+                            k: v
+                            for k, v in env.items()
+                            if k not in s3 and not k.startswith("ORBIT_DECISION_")
+                        },
                     )
                 )
                 wait_for(CLOUD + "/health", processes[-1])
@@ -440,6 +457,8 @@ if __name__ == "__main__":
                 wait_for(BASE + "/actuator/health", processes[-1])
 
             cloud = Path(root, "cloud")
+            if only == "relevance":
+                relevance_check.verify(decision)
             if only == "edvabe":
                 from edvabe_check import edvabe
 

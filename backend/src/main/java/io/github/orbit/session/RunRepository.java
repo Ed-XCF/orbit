@@ -33,6 +33,11 @@ interface RunRepository extends Repository<Run, String> {
       @Positive int maxPerUser,
       @Positive int maxPerTopic) {}
 
+  @Query(
+      "select * from orbit_run where session_id=:session and status='COMPLETED' and delivery in"
+          + " ('AVAILABLE','REDACTED') order by created_at desc,run_id desc limit 2")
+  List<Run> recent(String session);
+
   @Query("select * from orbit_capacity where id=1")
   Limits limits();
 
@@ -115,10 +120,17 @@ interface RunRepository extends Repository<Run, String> {
   @Modifying
   @Query(
       """
-      insert into orbit_run(run_id,session_id,request_id,request_key,input_text,policy_version,status)
-      values(:run,:session,:request,:key,:input,:version,'QUEUED')
+      insert into orbit_run(run_id,session_id,request_id,request_key,input_text,submitted_offset,policy_version,status)
+      values(:run,:session,:request,:key,:input,:offset,:version,'QUEUED')
       """)
-  void admit(String run, String session, String request, String key, String input, long version);
+  void admit(
+      String run,
+      String session,
+      String request,
+      String key,
+      String input,
+      int offset,
+      long version);
 
   @Modifying
   @Query("insert into orbit_event(run_id,sequence,kind,content) values(:run,:sequence,:kind,:text)")

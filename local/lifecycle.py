@@ -2,6 +2,7 @@
 
 import json
 
+import demo
 from support import (
     ADMIN,
     CLOUD,
@@ -219,6 +220,7 @@ def policy_switch(root):
         "tools": ["query"],
         "image": "finance-v1",
         "skills": "原有规则",
+        "relevance": demo.RELEVANCE["finance"],
         "audience": "invoice-mcp",
         "deny_input": "强制拦截",
         "deny_output": "",

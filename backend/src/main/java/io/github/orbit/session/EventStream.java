@@ -51,6 +51,13 @@ class EventStream {
     }
   }
 
+  String answer(String id) {
+    return history(id, 0).stream()
+        .filter(e -> e.kind() == Run.Kind.MESSAGE_DELTA)
+        .map(Event::content)
+        .collect(java.util.stream.Collectors.joining());
+  }
+
   record Event(String runId, long sequence, Run.Kind kind, String content) {}
 
   record CheckedDelivery(long policyVersion, Run.Delivery decision) {}

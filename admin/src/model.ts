@@ -7,7 +7,13 @@ export type Server = {
   helper: string
 }
 export type Helper = { id: string; name: string; filename: string; content: string }
-export type Resources = { templates?: Record<string, string>; skills: Skill[]; servers: Server[]; helpers: Helper[] }
+export type Resources = {
+  git?: { url: string; branch: string }
+  templates?: Record<string, string>
+  skills: Skill[]
+  servers: Server[]
+  helpers: Helper[]
+}
 export type Registry = { revision: number; resources: Resources }
 export type Execution = {
   network_hosts: readonly string[]
@@ -21,6 +27,7 @@ export type ExecutionTrial = {
 }
 export type ExecutionResult = { allowed: boolean }
 export type Config = {
+  relevance?: { scope: string; clarify_min: number; allow_min: number } | null
   execution: Execution | null
   name: string
   description: string
@@ -98,12 +105,17 @@ export function changes(current: Config | null, draft: Config) {
     if (programChanged || !same(current?.resources[kind] ?? [], draft.resources[kind]))
       groups.push(kinds[kind])
   }
-  if (!same(current?.resources.templates ?? {}, draft.resources.templates ?? {})) groups.push("初始文件")
+  if (
+    !same(current?.resources.templates ?? {}, draft.resources.templates ?? {}) ||
+    !same(current?.resources.git, draft.resources.git)
+  )
+    groups.push("初始文件")
   if (!current || current.image !== draft.image || current.max_active !== draft.max_active)
     groups.push("运行设置")
-  if (!current || current.deny_input !== draft.deny_input || current.deny_output !== draft.deny_output)
-    groups.push("主题护栏")
+  if ((current?.deny_input ?? "") !== draft.deny_input) groups.push("输入护栏")
+  if (!same(current?.relevance ?? null, draft.relevance ?? null)) groups.push("提问相关性")
   if (!same(current?.execution ?? null, draft.execution)) groups.push("执行护栏")
+  if ((current?.deny_output ?? "") !== draft.deny_output) groups.push("输出护栏")
   return groups
 }
 
@@ -116,8 +128,7 @@ export function resourceErrors(resources: Resources) {
     if (items.some((r) => !r.name.trim())) return "请填写资源名称。"
   }
   for (const s of resources.servers) {
-    if (!s.helper || !resources.helpers.some((h) => h.id === s.helper))
-      return s.name + " 需要绑定换票程序。"
+    if (!s.helper || !resources.helpers.some((h) => h.id === s.helper)) return s.name + " 需要绑定换票程序。"
     if (!s.tools.length || s.tools.some((tool) => !/^[\w.-]{1,128}$/.test(tool)))
       return "请输入工具名称，仅允许英文、数字、点、短横线和下划线。"
     if (!/^(https:\/\/[^@/?#\s]+|http:\/\/127\.0\.0\.1(:\d+)?)(\/[^?#\s]*)?$/.test(s.endpoint))
@@ -132,9 +143,25 @@ export function resourceErrors(resources: Resources) {
   ]
   const templates = Object.values(resources.templates ?? {})
   if (templates.length > 256) return "初始文件最多 256 个。"
-  const initialSize = templates.reduce((size, value) => size + atob(value).length, 0)
-  if (bytes.some((text) => text.length > 1048576) || new Blob(bytes).size + initialSize > 8388608)
-    return "单个文本资源限 1048576 个字符，主题资源总计不超过 8 MiB。"
+  const git = resources.git
+  if (git) {
+    if (templates.length) return "本地上传和 Git 仓库只能选择一种。"
+    if (
+      !/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?(\/[a-zA-Z0-9._~-]+)+\/?$/.test(git.url) ||
+      !URL.canParse(git.url) ||
+      new URL(git.url).port === "0" ||
+      /\/\.{1,2}(\/|$)/.test(git.url)
+    )
+      return "请填写不含凭据、参数或片段的 HTTPS 仓库地址。"
+    if (
+      /^-|\.\.|\.$/.test(git.branch) ||
+      git.branch
+        .split("/")
+        .some((part) => !/^[\p{L}\p{N}_.+-]+$/u.test(part) || part.startsWith(".") || part.endsWith(".lock"))
+    )
+      return "请填写有效的 Git 分支名称。"
+  }
+  if (bytes.some((text) => text.length > 1048576)) return "单个文本资源限 1048576 个字符。"
   return null
 }
 
@@ -150,20 +177,15 @@ export async function readText(file: File) {
 }
 
 export async function readSkill(input: File[]): Promise<Skill> {
-  const files = input.filter(
-    (file) => !file.webkitRelativePath.split("/").some((p) => p.startsWith(".")),
-  )
-  if (!files.length || files.length > 256 || files.reduce((n, file) => n + file.size, 0) > 8388608)
-    throw new Error("目录应包含 1 至 256 个文本文件，共计不超过 8 MiB。")
+  const files = input.filter((file) => !file.webkitRelativePath.split("/").some((p) => p.startsWith(".")))
+  if (!files.length || files.length > 256) throw new Error("目录应包含 1 至 256 个文本文件。")
   const folder = files[0].webkitRelativePath.split("/")[0]
   const entries = await Promise.all(
     files.map(async (file) => {
       const path = file.webkitRelativePath.slice(folder.length + 1).normalize("NFC")
       if (
         !path ||
-        path
-          .split("/")
-          .some((p) => !p.trim() || p !== p.trim() || !/^[\p{L}\p{M}\p{N} ._-]{1,128}$/u.test(p))
+        path.split("/").some((p) => !p.trim() || p !== p.trim() || !/^[\p{L}\p{M}\p{N} ._-]{1,128}$/u.test(p))
       )
         throw new Error("文件路径不支持 " + path)
       return [path, await readText(file)] as const

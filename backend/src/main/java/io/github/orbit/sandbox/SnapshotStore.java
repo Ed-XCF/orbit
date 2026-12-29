@@ -103,29 +103,37 @@ public class SnapshotStore {
                                   && (compressed(path) || path.endsWith(".jsonl")))))
         throw new IOException("Invalid native session binding");
     }
-    long size = 0;
     for (var entry : files.entrySet()) {
       if (!SandboxPath.snapshot(entry.getKey()) || entry.getValue() == null)
         throw new IOException("Invalid file path or content");
-      size += historyBytes(entry.getKey(), entry.getValue()).length;
-      if (size > 8388608) throw new IOException("File limit exceeded");
     }
+  }
+
+  // Scan decompressed JSONL incrementally. Carry complete credential markers across reads.
+  private static void checkHistory(ZstdInputStream input) throws IOException {
+    var reader = new java.io.InputStreamReader(input, StandardCharsets.UTF_8.newDecoder());
+    char[] buffer = new char[32768];
+    String tail = "";
+    boolean empty = true;
+    for (int n; (n = reader.read(buffer)) != -1; ) {
+      empty = false;
+      String chunk = tail + new String(buffer, 0, n);
+      if (CredentialCheck.reject(chunk)) throw new IOException("Unsafe native history");
+      String normalized = chunk.replaceAll("\\s+", " ");
+      tail = normalized.substring(Math.max(0, normalized.length() - 256));
+    }
+    if (empty) throw new IOException("Empty native history");
   }
 
   // Check before the first immutable write, including checkpoints and retries.
   private Snapshot guarded(Snapshot snapshot) throws IOException {
     var files = snapshot.files();
-    int remaining = 8388608;
     for (var entry : files.entrySet()) {
       String content = entry.getValue();
       if (compressed(entry.getKey())) {
         try (var input =
             new ZstdInputStream(new ByteArrayInputStream(historyBytes(entry.getKey(), content)))) {
-          input.setLongMax(23);
-          byte[] decoded = input.readNBytes(remaining + 1);
-          remaining -= decoded.length;
-          if (decoded.length == 0 || remaining < 0 || CredentialCheck.reject(utf8(decoded)))
-            throw new IOException("Unsafe native history");
+          checkHistory(input);
         }
         continue;
       }
@@ -239,13 +247,10 @@ public class SnapshotStore {
     if (!session.equals(snapshot.sessionId()) || manifest.entries().size() > 1000)
       throw new IOException("Invalid manifest");
     var files = new TreeMap<String, String>();
-    long total = 0;
     for (var entry : manifest.entries().entrySet()) {
       String path = entry.getKey();
       if (!SandboxPath.snapshot(path)) throw new IOException("Invalid snapshot path");
       byte[] content = bytes(scope.history(), entry.getValue());
-      total += content.length;
-      if (total > 8388608) throw new IOException("Manifest too large");
       files.put(
           path, compressed(path) ? Base64.getEncoder().encodeToString(content) : utf8(content));
     }

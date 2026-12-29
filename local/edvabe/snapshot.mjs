@@ -7,7 +7,6 @@ import { createHash } from "node:crypto"
 const requested = process.env.ORBIT_READ
 const paths = requested ? new Set(JSON.parse(requested)) : null
 const entries = Object.create(null)
-let size = 0
 let count = 0
 function visit(path, name, depth) {
   if (depth > 32) throw new Error("Snapshot tree too deep")
@@ -20,7 +19,7 @@ function visit(path, name, depth) {
         visit(parent + "/" + child, name + "/" + child, depth + 1)
       }
     } else {
-      if (!stat.isFile() || stat.nlink !== 1 || ++count > 1000 || (size += stat.size) > 8388608)
+      if (!stat.isFile() || stat.nlink !== 1 || ++count > 1000)
         throw new Error("Invalid snapshot file")
       if (!paths) {
         entries[name] = createHash("sha256").update(readFileSync(fd)).digest("hex")

@@ -11,6 +11,7 @@ import support
 
 def migrate(objects):
     migrate_policies(objects)
+    support.sql(Path("sql/012_topic_relevance.sql").read_text())
     support.sql(Path("sql/011_disable_file_export.sql").read_text())
 
 

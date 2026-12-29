@@ -55,13 +55,32 @@ try {
 
   await click("管理初始文件")
   await input("上传文件").setInputFiles({
-    name: "核对模板.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from([0, 255]),
+    name: "核对模板.xlsx",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from([0, 255]),
   })
   await text("核对模板.xlsx")
   await save()
   await page.reload()
   await login()
   await text("核对模板.xlsx")
+  await click("管理初始文件")
+  await input("初始文件来源").selectOption("git")
+  assert.equal(await input("分支名称").inputValue(), "main")
+  await input("仓库地址").fill("https://git.example.com/team/docs.git")
+  await input("分支名称").fill("release/v1")
+  await save()
+  await page.reload()
+  await login()
+  const initialFiles = page.getByRole("region", { name: "初始文件" })
+  await initialFiles.getByText("team/docs", { exact: true }).waitFor()
+  await initialFiles.getByText("release/v1", { exact: true }).waitFor()
+  await initialFiles.getByText(/git.example.com/).waitFor()
+  for (const width of [390, 1320]) {
+    await page.setViewportSize({ width, height: 880 })
+    assert.ok(await initialFiles.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  }
+  assert.equal(await page.getByText("核对模板.xlsx").count(), 0)
   const dir = join(folder, "invoice")
   await mkdir(join(dir, "scripts"), { recursive: true })
   await writeFile(join(dir, "SKILL.md"), "核对采购清单")
@@ -162,6 +181,12 @@ try {
   await save()
   await click("主题护栏")
   await text("执行护栏")
+  assert.deepEqual(await page.locator("section .section-title h2").allTextContents(), [
+    "输入护栏",
+    "提问相关性",
+    "执行护栏",
+    "输出护栏",
+  ])
   await click("编辑执行护栏")
   assert.equal(await page.getByLabel(/沿用全局执行护栏/).count(), 0)
   await input("出站域名白名单").fill("reports.example.com")
@@ -179,6 +204,13 @@ try {
   await input("文件路径").fill("worktree/order.csv")
   await click("执行测试")
   await testResult.getByText("允许操作", { exact: true }).waitFor()
+  await page.getByLabel(/模拟操作/).selectOption("CONNECT")
+  await input("出站域名").fill("git.example.com")
+  await click("执行测试")
+  await testResult.getByText("拒绝并停止任务", { exact: true }).waitFor()
+  await input("出站域名").fill("reports.example.com")
+  await click("执行测试")
+  await testResult.getByText("允许操作", { exact: true }).waitFor()
   await page.getByLabel(/模拟操作/).selectOption("MCP")
   await input("目标服务").fill("invoice-mcp")
   await input("工具名称").fill("read")
@@ -188,9 +220,29 @@ try {
   await click("执行测试")
   await testResult.getByText("拒绝并停止任务", { exact: true }).waitFor()
   await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).last().click()
-  await click("编辑护栏")
+  await click("编辑输入护栏")
+  assert.equal(await input("输出拦截词").count(), 0)
   await input("输入拦截词").fill("内部禁用")
   await save()
+  await click("编辑输出护栏")
+  assert.equal(await input("输入拦截词").count(), 0)
+  await input("输出拦截词").fill("禁止外发")
+  await save()
+  await click("发布版本")
+  await text("请先在主题护栏中配置提问相关性。")
+  assert.ok(await button("确认发布").isDisabled())
+  await click("取消")
+  await click("编辑提问相关性")
+  assert.equal(await input("输出拦截词").count(), 0)
+  assert.equal(await input("启用提问相关性检查").count(), 0)
+  assert.ok(await button("保存草稿").isDisabled())
+  await input("服务范围").fill("查询采购订单及合同")
+  await page.getByRole("slider", { name: "放行下限" }).press("ArrowRight")
+  await save()
+  await text("查询采购订单及合同")
+  await text("放行 ≥ 81%")
+  await text("内部禁用")
+  await text("禁止外发")
   await click("发布版本")
   await submit("确认发布")
   await text("已启用")
@@ -212,7 +264,9 @@ try {
   await page.route(
     "**/admin/mcp/tools",
     (route) => route.fulfill({ json: ["read", "verify", "export"] }),
-    { times: 1 },
+    {
+      times: 1,
+    },
   )
   await click("重新获取")
   await inventory.getByText("export", { exact: true }).waitFor()

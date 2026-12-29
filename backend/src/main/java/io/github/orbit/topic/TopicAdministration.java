@@ -1,6 +1,7 @@
 package io.github.orbit.topic;
 
 import io.github.orbit.ExecutionPolicy;
+import io.github.orbit.Relevance;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
 import io.github.orbit.audit.AuditLog;
@@ -25,6 +26,7 @@ class TopicAdministration {
   private final AuditLog audit;
   private final io.github.orbit.guardrail.McpRegistry registry;
   private final TopicRepository topics;
+  private final tools.jackson.databind.ObjectMapper json;
   private final ExecutionPolicy.Codec policies;
 
   record Release(
@@ -37,7 +39,8 @@ class TopicAdministration {
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
       @Positive int maxActive,
-      @Valid ExecutionPolicy execution) {
+      @Valid ExecutionPolicy execution,
+      @NotNull Relevance relevance) {
     @com.fasterxml.jackson.annotation.JsonSetter("observe")
     void rejectRetiredMode(Boolean value) {
       if (Boolean.TRUE.equals(value))
@@ -72,7 +75,8 @@ class TopicAdministration {
             "",
             key,
             grants,
-            policies.write(release.execution()))
+            policies.write(release.execution()),
+            json.writeValueAsString(release.relevance()))
         != 1) throw new ServiceException(HttpStatus.CONFLICT);
     audit.configuration(topic, release.version(), "TOPIC_PUBLISH", Map.of());
   }
@@ -102,7 +106,8 @@ class TopicAdministration {
             : before.resources();
     if (!config.resources().skills().equals(previous.skills()))
       audit.configuration(topic, null, "SKILL_UPDATE", detail);
-    if (!config.resources().templates().equals(previous.templates()))
+    if (!config.resources().templates().equals(previous.templates())
+        || !java.util.Objects.equals(config.resources().git(), previous.git()))
       audit.configuration(topic, null, "TEMPLATE_UPDATE", detail);
     if (!config.resources().servers().equals(previous.servers()))
       audit.configuration(topic, null, "MCP_UPDATE", detail);
@@ -115,6 +120,7 @@ class TopicAdministration {
     if (before == null
         || !config.denyInput().equals(before.denyInput())
         || !config.denyOutput().equals(before.denyOutput())
+        || !java.util.Objects.equals(config.relevance(), before.relevance())
         || !java.util.Objects.equals(config.execution(), before.execution()))
       audit.configuration(topic, null, "GUARD_UPDATE", detail);
     audit.configuration(topic, null, "DRAFT_SAVE", detail);
@@ -163,7 +169,8 @@ class TopicAdministration {
                 config.description(),
                 key,
                 mcp,
-                policies.write(config.execution()))
+                policies.write(config.execution()),
+                json.writeValueAsString(config.relevance()))
             != 1
         || topics.activate(topic, version, publication.enabled(), null) != 1)
       throw new ServiceException(HttpStatus.CONFLICT);
@@ -185,6 +192,12 @@ class TopicAdministration {
   public void activate(String topic, Activation activation) {
     var before =
         topics.lockSummary(topic).orElseThrow(() -> new ServiceException(HttpStatus.NOT_FOUND));
+    if ((activation.enabled()
+            || !java.util.Objects.equals(before.activeVersion(), activation.version()))
+        && topics
+            .release(topic, activation.version())
+            .map(r -> r.relevanceJson() == null)
+            .orElse(false)) throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     if (topics.activate(topic, activation.version(), activation.enabled(), activation.revision())
         != 1)
       throw new ServiceException(

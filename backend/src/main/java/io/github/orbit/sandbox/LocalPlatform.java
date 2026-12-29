@@ -30,7 +30,8 @@ class LocalPlatform {
     var servers = resources.servers().stream().filter(s -> allowed.contains(s.audience())).toList();
     var required = servers.stream().map(TopicResources.Server::helper).toList();
     var helpers = resources.helpers().stream().filter(h -> required.contains(h.id())).toList();
-    return new TopicResources(resources.skills(), servers, helpers, resources.templates());
+    return new TopicResources(
+        resources.skills(), servers, helpers, resources.templates(), resources.git());
   }
 
   static <T> T checked(ResponseEntity<T> response) {

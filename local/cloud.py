@@ -409,6 +409,11 @@ class Cloud(BaseHTTPRequestHandler):
                 return self.reply(403, {})
             if resources is None and not session_file.exists():
                 return self.reply(422, {})
+            git = (resources or {}).get("git")
+            if git is not None and (
+                mode != "edvabe" or not git or resources.get("templates")
+            ):
+                return self.reply(422, {})
             if resources is not None:
                 servers = resources["servers"]
                 if spec["audience"] != ",".join(s["audience"] for s in servers):
@@ -430,9 +435,12 @@ class Cloud(BaseHTTPRequestHandler):
                             folder,
                             files,
                             spec["session_id"],
-                            spec["execution"]["file_access"],
+                            spec["execution"],
                             data["memory"],
+                            git,
                         )
+                    except edvabe.TemplateCloneError:
+                        return self.reply(422, {"code": "git_clone_failed"})
                     except edvabe.FAILURES as error:
                         print(
                             "Edvabe provision failed", type(error).__name__, flush=True

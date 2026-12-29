@@ -8,6 +8,7 @@ import support
 
 ROOT = Path(__file__).with_name("fixtures")
 CONFIG = json.loads((ROOT / "mcp.json").read_text())
+RELEVANCE = json.loads((ROOT / "topic-relevance.json").read_text())
 IMAGES = list(dict.fromkeys(t["image"] for t in CONFIG["topics"]))
 PROGRAM = CONFIG["program"]
 PROGRAM["content"] = (ROOT / PROGRAM["filename"]).read_text()
@@ -40,9 +41,10 @@ def seed(orbit, cloud, token):
     selected = [s for s in servers.values() if s["endpoint"].startswith(cloud + "/")]
     admin(
         "mcp",
-        dict(
-            revision=0, resources=dict(servers=selected, helpers=[PROGRAM], skills=[])
-        ),
+        {
+            "revision": 0,
+            "resources": {"servers": selected, "helpers": [PROGRAM], "skills": []},
+        },
     )
     for topic in CONFIG["topics"]:
         path = "topics/" + topic["id"]
@@ -53,16 +55,19 @@ def seed(orbit, cloud, token):
             image=topic["image"],
             **CONFIG["defaults"],
             execution=None,
-            resources=dict(
-                skills=[dict(id="default", name=text, files={"SKILL.md": text})],
-                servers=[dict(servers[topic["audience"]], tools=topic["tools"])],
-                helpers=[PROGRAM],
-            ),
+            relevance=RELEVANCE[topic["id"]],
+            resources={
+                "skills": [
+                    {"id": "default", "name": text, "files": {"SKILL.md": text}}
+                ],
+                "servers": [dict(servers[topic["audience"]], tools=topic["tools"])],
+                "helpers": [PROGRAM],
+            },
         )
-        admin(path + "/draft", dict(configuration=config))
+        admin(path + "/draft", {"configuration": config})
         admin(
             path + "/publish",
-            dict(revision=admin(path)["topic"]["revision"], enabled=True),
+            {"revision": admin(path)["topic"]["revision"], "enabled": True},
         )
 
 

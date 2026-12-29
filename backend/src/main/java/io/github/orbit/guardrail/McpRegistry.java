@@ -32,7 +32,8 @@ public class McpRegistry {
   @Transactional(rollbackFor = Exception.class)
   public void save(Catalog change) {
     var resources = change.resources();
-    require(resources.skills().isEmpty() && resources.templates().isEmpty());
+    require(
+        resources.skills().isEmpty() && resources.templates().isEmpty() && resources.git() == null);
     ResourceValidation.check(resources);
     require(
         resources.helpers().stream()

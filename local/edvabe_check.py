@@ -1,5 +1,6 @@
 """Exercise the real agent with the offline model on a dedicated Edvabe instance."""
 
+import base64
 import json
 import time
 from pathlib import Path
@@ -81,12 +82,16 @@ def recycle(box, instance):
 
 
 def edvabe(root):
+    check_git(root)
     check_permissions()
     check_discovery()
     topic = "/admin/topics/finance"
     detail = call(topic, token=ADMIN)
     cfg = detail["configuration"]
-    cfg["resources"]["templates"] = {"finance/initial.xlsx": "AP8="}
+    cfg["resources"]["templates"] = {
+        "finance/initial.xlsx": "AP8=",
+        "large.bin": base64.b64encode(bytes(9 * 1024 * 1024)).decode(),
+    }
     call(
         topic + "/draft",
         {"revision": detail["topic"]["revision"], "configuration": cfg},
@@ -114,6 +119,9 @@ def edvabe(root):
     )
     assert not (folder / "pending.json").exists()
     assert source.files.read(initial, format="bytes") == b"\x00\xff"
+    source.commands.run(
+        f'test "$(stat -c %s {root_path}templates/large.bin)" = 9437184'
+    )
     source.files.write(initial, "edited")
     extra = history_path(session).replace("orbit.json", "nested/state.json")
     source.files.write(extra, "updated")
@@ -236,3 +244,154 @@ def check_discovery():
     assert not healthy(
         {"id": box.sandbox_id, "token": "expired", "engine_pid": 1, "port_pid": 2}
     )
+
+
+def check_git(root):
+    topic = "/admin/topics/contracts"
+    detail = call(topic, token=ADMIN)
+    config = detail["configuration"]
+    config["execution"] = {
+        "file_access": "READ_WRITE",
+        "network_hosts": [],
+    }
+    config["resources"]["git"] = {
+        "url": "https://repo.orbit.test:8443/docs/.git",
+        "branch": "release/v1",
+    }
+
+    def publish():
+        revision = call(topic, token=ADMIN)["topic"]["revision"]
+        call(
+            topic + "/draft",
+            {"configuration": config, "revision": revision},
+            token=ADMIN,
+        )
+        call(
+            topic + "/publish",
+            {
+                "revision": call(topic, token=ADMIN)["topic"]["revision"],
+                "enabled": True,
+            },
+            token=ADMIN,
+        )
+
+    def connect(box):
+        return Sandbox.connect(
+            json.loads(Path(root, "cloud", box, "e2b.json").read_text())["id"]
+        )
+
+    def can_connect(box, user):
+        result = box.commands.run(
+            "if timeout 3 bash -c 'echo >/dev/tcp/repo.orbit.test/8443'; "
+            "then echo connected; else echo blocked; fi",
+            user=user,
+        )
+        return result.stdout.strip() == "connected"
+
+    marker = Path(root, "cloud", "git-fixture")
+    marker.write_text("first")
+    try:
+        publish()
+        sid = call("/sessions", {"topic_id": "contracts"}, expected=201)["session_id"]
+        first = round_trip(sid, "orbit-first", "orbit-response")
+        instance = json.loads(Path(root, "cloud", first, "instance.json").read_text())
+        assert instance["execution"]["network_hosts"] == []
+        box = connect(first)
+        assert can_connect(box, "user")
+        assert not can_connect(box, "bun"), "Agent inherited Git network access"
+        templates = workspace(sid) + "templates/"
+        path = templates + "reports/data"
+        assert box.files.read(path).strip() == "first"
+        assert not box.files.exists(templates + ".git")
+        box.commands.run(
+            "mkdir -p sessions/scan && cp " + templates + "large sessions/scan/large",
+            cwd=HOME,
+        )
+        assert "history/large" in collect({"session": "scan", "id": box.sandbox_id})
+        box.files.write(path, "edited")
+        marker.write_text("latest")
+        assert round_trip(sid, "orbit-next", "orbit-restored") == first
+        assert box.files.read(path) == "edited"
+        recycle(first, box.sandbox_id)
+        second = round_trip(sid, "orbit-next", "orbit-restored")
+        assert second != first
+        rebuilt = connect(second)
+        assert rebuilt.files.read(path).strip() == "latest"
+        config["execution"]["network_hosts"] = ["repo.orbit.test"]
+        publish()
+        allowed = call("/sessions", {"topic_id": "contracts"}, expected=201)[
+            "session_id"
+        ]
+        granted = round_trip(allowed, "orbit-first", "orbit-response")
+        assert can_connect(connect(granted), "bun")
+        config["resources"]["git"]["branch"] = "missing"
+        publish()
+        other = call("/sessions", {"topic_id": "contracts"}, expected=201)["session_id"]
+        run = submit(other, "orbit-first")
+        events = terminal_events(run)
+        assert "run.failed" in events and "run.started" not in events
+        assert not Path(root, "cloud", box_of(run), "e2b.json").exists()
+        print(
+            "PASS: published sandbox Git HTTPS, warm reuse, latest on rebuild and invalid branch"
+        )
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    # Only the isolated controller equips new test boxes with an in-network TLS remote.
+    import runpy
+
+    import edvabe
+
+    allocate = edvabe.allocate
+
+    def with_remote(folder):
+        box = allocate(folder)
+        marker = folder.parent / "git-fixture"
+        if not marker.exists():
+            return box
+        box.files.write(HOME + "remote.mjs", Path("local/git_fixture.mjs").read_text())
+        box.commands.run(
+            """
+            set -eu
+            cd /home/user
+            echo '127.0.0.1 repo.orbit.test' >> /etc/hosts
+            openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=repo.orbit.test \
+                -addext subjectAltName=DNS:repo.orbit.test -keyout key.pem -out cert.pem
+            cp cert.pem /usr/local/share/ca-certificates/orbit.crt
+            update-ca-certificates
+            git init -b main docs
+            cd docs
+            git config user.email orbit@example.com
+            git config user.name orbit
+            mkdir reports
+            echo original > reports/data
+            truncate -s 9437184 large
+            git add .
+            git commit -m initial
+            git checkout -b release/v1
+            echo first > reports/data
+            git commit -am first
+            """,
+            user="root",
+        )
+        box.commands.run(
+            "cd /home/user && exec bun remote.mjs",
+            user="root",
+            background=True,
+            timeout=0,
+        )
+        box.commands.run(
+            "for i in $(seq 1 50); do (echo >/dev/tcp/127.0.0.1/8443) 2>/dev/null && exit 0; sleep 0.1; done; exit 1",
+            user="root",
+        )
+        if marker.read_text() == "latest":
+            box.commands.run(
+                "cd /home/user/docs && echo latest > reports/data && git commit -am latest",
+                user="root",
+            )
+        return box
+
+    edvabe.allocate = with_remote
+    runpy.run_path("local/cloud.py", run_name="__main__")

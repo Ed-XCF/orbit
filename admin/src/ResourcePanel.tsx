@@ -1,3 +1,4 @@
+import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { NativeSelect } from "@/components/ui/native-select"
@@ -8,6 +9,9 @@ import {
   KeyRound,
   FileText,
   FolderUp,
+  FolderOpen,
+  GitBranch,
+  GitFork,
   Info,
   Pencil,
   Plus,
@@ -371,7 +375,7 @@ function SkillEditor({ initial, resources, save, close }: EditorProps & { initia
         />
       </label>
 
-      <small>请勿上传真实令牌、密钥或其他凭证。主题资源总计不超过 8 MiB。</small>
+      <small>请勿上传真实令牌、密钥或其他凭证。</small>
     </Dialog>
   )
 }
@@ -525,6 +529,24 @@ function McpEditor({
 function InitialFiles({ config, save }: Pick<Props, "config" | "save">) {
   const files = config.resources.templates ?? {}
   const [draft, edit] = useState<Record<string, string> | null>(null)
+  const source = config.resources.git
+  const [useGit, selectGit] = useState(false)
+  const [git, setGit] = useState({ url: "", branch: "main" })
+  function manage() {
+    fail("")
+    edit(files)
+    selectGit(!!source)
+    setGit(source ?? { url: "", branch: "main" })
+  }
+  function resources(templates: Record<string, string>): Resources {
+    return { ...config.resources, templates: useGit ? {} : templates, git: useGit ? git : undefined }
+  }
+  async function persist() {
+    const next = resources(draft ?? {})
+    const problem = resourceErrors(next)
+    if (problem) throw new Error(problem)
+    await save({ ...config, resources: next })
+  }
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState("")
   async function upload(input: HTMLInputElement) {
@@ -534,7 +556,6 @@ function InitialFiles({ config, save }: Pick<Props, "config" | "save">) {
     fail("")
     try {
       const next = { ...draft }
-      if (selected.reduce((n, f) => n + f.size, 0) > 8388608) throw new Error("上传文件总计不能超过 8 MiB。")
       for (const file of selected) {
         const path = (file.webkitRelativePath || file.name).normalize("NFC")
         if (Object.hasOwn(next, path)) throw new Error(path + " 已存在，请先移除再上传。")
@@ -546,7 +567,7 @@ function InitialFiles({ config, save }: Pick<Props, "config" | "save">) {
         })
         Object.defineProperty(next, path, { value: data, enumerable: true, configurable: true })
       }
-      const problem = resourceErrors({ ...config.resources, templates: next })
+      const problem = resourceErrors(resources(next))
       if (problem) throw new Error(problem)
       edit(next)
     } catch (e) {
@@ -555,40 +576,160 @@ function InitialFiles({ config, save }: Pick<Props, "config" | "save">) {
       setBusy(false)
     }
   }
+  const paths = Object.keys(files)
+  const repo = source && new URL(source.url)
+  const Icon = repo ? GitFork : FolderOpen
   return (
-    <section className="mt-6 space-y-3 border-t pt-4">
-      <div className="section-title">
-        <div>
-          <h2>初始文件<span className="num">{Object.keys(files).length}</span></h2>
-          <p className="hint">新建或重建沙箱时复制到 templates/，副本修改仅在当前沙箱保留。</p>
-        </div>
-        <Button variant="outline" onClick={() => { fail(""); edit(files) }}><FolderUp />管理初始文件</Button>
+    <section aria-label="初始文件" className="mt-6 min-w-0">
+      <div className="mb-3 flex items-center gap-3">
+        <h2>初始文件</h2>
+        <code className="text-xs text-muted-foreground">templates/</code>
       </div>
-      {Object.keys(files).map((path) => <p className="break-all text-sm" key={path}>{path}</p>)}
-      {draft && (
-        <Dialog title="管理初始文件" close={() => edit(null)} disabled={busy}
-          save={() => save({ ...config, resources: { ...config.resources, templates: draft } })}
-          submit="保存草稿">
-          <p className="hint">可选多个文件或整个文件夹。最多 256 个初始文件，主题资源总计不超过 8 MiB。</p>
-          <div className="flex gap-3">
-            {["上传文件", "上传文件夹"].map((label, index) => (
-              <label className="cursor-pointer rounded-md border px-3 py-2 text-sm focus-within:ring-2" key={label}>
-                {label}
-                <input type="file" className="sr-only" multiple disabled={busy}
-                  {...(index ? { webkitdirectory: "" } : {})} onChange={(e) => upload(e.currentTarget)} />
-              </label>
-            ))}
+      <div className="overflow-hidden rounded-xl border bg-background">
+        <div className="flex items-center gap-3 px-3 py-3 sm:px-4">
+          <div className="hidden size-10 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600 sm:grid">
+            <Icon size={20} />
           </div>
-          {error && <Problem text={error} />}
-          {Object.keys(draft).map((path) => (
-            <div className="flex items-center justify-between gap-2 border-b py-2" key={path}>
-              <span className="break-all">{path}</span>
-              <button type="button" disabled={busy} className="icon negative" aria-label={"移除 " + path}
-                onClick={() => { const next = { ...draft }; delete next[path]; edit(next); fail("") }}>
-                <Trash2 />
-              </button>
-            </div>
-          ))}
+          <div className="min-w-0 flex-1">
+            {source && repo ? (
+              <>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <strong className="break-all text-sm" title={source.url}>
+                    {repo.pathname
+                      .slice(1)
+                      .replace(/\/$/, "")
+                      .replace(/\.git$/, "")}
+                  </strong>
+                  <Badge variant="secondary" className="max-w-full rounded-md font-mono">
+                    <GitBranch />
+                    <span className="truncate" title={source.branch}>
+                      {source.branch}
+                    </span>
+                  </Badge>
+                </div>
+                <div className="mt-1 break-all text-xs text-muted-foreground">
+                  {repo.host} · 新建或重建沙箱时拉取最新内容
+                </div>
+              </>
+            ) : (
+              <>
+                <strong className="text-sm">
+                  {paths.length ? `已上传 ${paths.length} 个文件` : "未配置初始文件"}
+                </strong>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {paths.length ? "新建或重建沙箱时复制文件" : "上传文件、文件夹或连接 Git 仓库"}
+                </div>
+              </>
+            )}
+          </div>
+          <Button variant="outline" size="sm" aria-label="管理初始文件" onClick={manage}>
+            <Pencil />
+            管理
+          </Button>
+        </div>
+        {paths.length > 0 && (
+          <ul className="max-h-48 divide-y overflow-y-auto border-t">
+            {paths.map((path) => (
+              <li className="flex items-center gap-2 px-4 py-2 text-sm" key={path}>
+                <FileText className="size-4 shrink-0 text-muted-foreground" />
+                <span className="break-all">{path}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {draft && (
+        <Dialog
+          title="管理初始文件"
+          close={() => edit(null)}
+          disabled={busy}
+          save={persist}
+          submit="保存草稿"
+        >
+          <label className="field">
+            <span>初始文件来源</span>
+            <NativeSelect
+              aria-label="初始文件来源"
+              value={useGit ? "git" : "upload"}
+              disabled={busy}
+              onChange={(e) => {
+                selectGit(e.target.value === "git")
+                fail("")
+              }}
+            >
+              <option value="upload">本地上传</option>
+              <option value="git">Git 仓库</option>
+            </NativeSelect>
+          </label>
+          {((useGit && Object.keys(files).length > 0) || (!useGit && source)) && (
+            <p className="hint">保存后将替换草稿中的原有来源，已发布版本不受影响。</p>
+          )}
+          {useGit ? (
+            <>
+              <Field
+                label="仓库地址"
+                type="url"
+                value={git.url}
+                maxLength={512}
+                required
+                placeholder="https://git.example.com/team/templates.git"
+                hint="仅支持 HTTPS 匿名只读。初始化拉取无需加入出站白名单，也不会授予 Agent 访问权限。"
+                onChange={(e) => setGit({ ...git, url: e.target.value.trim() })}
+              />
+              <Field
+                label="分支名称"
+                required
+                value={git.branch}
+                maxLength={255}
+                onChange={(e) => setGit({ ...git, branch: e.target.value })}
+              />
+              <p className="hint">
+                新建或重建沙箱时拉取最新内容到 templates/，复用时保留修改。回滚主题不会回滚仓库提交。
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="hint">可选多个文件或整个文件夹。最多 256 个初始文件。沙箱复用时保留修改。</p>
+              <div className="flex gap-3">
+                {["上传文件", "上传文件夹"].map((label, index) => (
+                  <label
+                    className="cursor-pointer rounded-md border px-3 py-2 text-sm focus-within:ring-2"
+                    key={label}
+                  >
+                    {label}
+                    <input
+                      type="file"
+                      className="sr-only"
+                      multiple
+                      disabled={busy}
+                      {...(index ? { webkitdirectory: "" } : {})}
+                      onChange={(e) => upload(e.currentTarget)}
+                    />
+                  </label>
+                ))}
+              </div>
+              {error && <Problem text={error} />}
+              {Object.keys(draft).map((path) => (
+                <div className="flex items-center justify-between gap-2 border-b py-2" key={path}>
+                  <span className="break-all">{path}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="icon negative"
+                    aria-label={"移除 " + path}
+                    onClick={() => {
+                      const next = { ...draft }
+                      delete next[path]
+                      edit(next)
+                      fail("")
+                    }}
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
         </Dialog>
       )}
     </section>

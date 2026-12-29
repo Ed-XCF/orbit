@@ -44,6 +44,53 @@ class SnapshotStoreTests {
   }
 
   @Test
+  void largeHistoryRoundTrip() throws Exception {
+    var id = UUID.randomUUID().toString();
+    var state = "{\"sessionId\":\"" + id + "\"}";
+    var path = "history/native/project/" + id + "/0.jsonl";
+    var log = "{\"message\":\"hello\"}\n".repeat(450000);
+    var compressed =
+        java.util.Base64.getEncoder()
+            .encodeToString(com.github.luben.zstd.Zstd.compress(log.getBytes()));
+    for (var files :
+        List.of(
+            Map.of("history/orbit.json", state, path, log),
+            Map.of("history/orbit.json", state, path + ".zstd", compressed))) {
+      var key = store.save(scope, snapshot(null, files));
+      assertThat(store.read(key, scope).files()).isEqualTo(files);
+    }
+  }
+
+  @Test
+  void largeTemplateRoundTrip() throws Exception {
+    var resources =
+        new io.github.orbit.TopicResources(
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(
+                "large.xlsx",
+                java.util.Base64.getEncoder().encodeToString(new byte[9 * 1024 * 1024])),
+            null);
+    io.github.orbit.guardrail.ResourceValidation.check(resources);
+    var published = new PublishedObjects(store, new JsonMapper());
+    var key = published.publish("finance", 2, resources);
+    assertThat(published.resources("finance", 2, key)).isEqualTo(resources);
+  }
+
+  @Test
+  void gitReleaseStoresOnlySource() throws Exception {
+    var git =
+        new io.github.orbit.TopicResources.Git("https://git.example.com/docs.git", "release/v1");
+    var resources =
+        new io.github.orbit.TopicResources(List.of(), List.of(), List.of(), Map.of(), git);
+    var published = new PublishedObjects(store, new JsonMapper());
+    var key = published.publish("finance", 3, resources);
+    assertThat(published.resources("finance", 3, key)).isEqualTo(resources);
+    assertThat(objects.data.keySet()).filteredOn(p -> p.contains("/templates/")).hasSize(1);
+  }
+
+  @Test
   void credentialsNeverReachImmutableHistoryOrReceipts() throws Exception {
     var files = Map.of("history/orbit.json", "{}");
     var original = snapshot(null, files, "Bearer sensitive-value");

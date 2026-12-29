@@ -82,6 +82,8 @@ def configure(orbit, token):
         resources["helpers"].append(demo.PROGRAM)
     if not resources["skills"]:
         resources["skills"].append(CUSTOMER["SKILL"])
+    if not cfg.get("relevance"):
+        cfg["relevance"] = demo.RELEVANCE[topic_id]
     draft = {"configuration": cfg}
     if existing:
         draft["revision"] = existing["revision"]
@@ -165,6 +167,19 @@ class Customer(BaseHTTPRequestHandler):
                 run = json.load(res)["run_id"]
             stream = orbit(f"/runs/{run}/events/stream")
         except HTTPError as error:
+            if error.code in (422, 503):
+                try:
+                    response = json.load(error)
+                    if response.get("decision") in ("DENY", "CLARIFY", "UNAVAILABLE"):
+                        self.send_response(error.code)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("X-Session-Id", sid)
+                        self.end_headers()
+                        self.wfile.write(json.dumps(response).encode())
+                        return
+                except ValueError:
+                    pass
             return self.send_error(error.code)
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.send_error(400)

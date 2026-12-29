@@ -1,6 +1,7 @@
 package io.github.orbit.session;
 
 import io.github.orbit.Constants.Headers;
+import io.github.orbit.Relevance.Decision;
 import io.github.orbit.ServiceCredentials;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.audit.AuditLog;
@@ -36,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 class SessionController {
   private final SessionService service;
+  private final RelevanceCheck relevance;
   private final ServiceCredentials access;
 
   @ModelAttribute
@@ -61,17 +63,23 @@ class SessionController {
   }
 
   @PostMapping("/sessions/{session}/runs")
-  ResponseEntity<Run.View> submit(
+  ResponseEntity<?> submit(
       @RequestAttribute("actor") String user,
       @PathVariable String session,
       @RequestHeader(Headers.IDEMPOTENCY_KEY) @NotBlank @Size(max = 128) String key,
       @Valid @RequestBody Instruction request) {
     SessionService.Admission result;
     try {
-      result = service.submit(user, session, key, request.input());
+      var check = relevance.evaluate(user, session, key, request.input());
+      result = service.submit(user, session, key, request.input(), check);
     } catch (ServiceException rejected) {
       service.submissionFailed(user, session, rejected.getStatus());
       throw rejected;
+    }
+    if (result.decision() != null) {
+      var decision = result.decision();
+      return ResponseEntity.status(decision == Decision.UNAVAILABLE ? 503 : 422)
+          .body(java.util.Map.of("decision", decision.name(), "detail", decision.reply));
     }
     if (result.rejected()) throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
     return ResponseEntity.status(result.fresh() ? 202 : 200).body(result.view());

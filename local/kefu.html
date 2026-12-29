@@ -425,6 +425,11 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ session, text }),
         });
+        if (!res.ok && res.headers.get("Content-Type")?.includes("application/json")) {
+          const reply = await res.json();
+          session = res.headers.get("X-Session-Id") || session;
+          throw Error(reply.detail || "暂时无法查询，请稍后重试。");
+        }
         if (!res.ok)
           throw Error(
             res.status === 422

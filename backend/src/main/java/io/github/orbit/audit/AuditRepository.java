@@ -65,7 +65,7 @@ interface AuditRepository extends Repository<AuditRepository.Entry, Long> {
                        else coalesce(detail->>'subrequest_id',request_id) end as group_id
       from orbit_audit a where case :view
         when 'TASK' then (run_id is not null and (user_id is not null or not :grouped))
-            or (run_id is null and action='INPUT_CHECK' and outcome='DENIED')
+            or (run_id is null and action='INPUT_CHECK' and outcome in ('DENIED','FAILED'))
         when 'CONFIG' then actor='ADMIN' and run_id is null
         else true end
       and (cast(:#{#filter.topicId()} as text) is null or topic_id=:#{#filter.topicId()})
