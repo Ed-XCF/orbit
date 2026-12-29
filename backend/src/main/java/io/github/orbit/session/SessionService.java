@@ -7,6 +7,7 @@ import io.github.orbit.EngineName;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.audit.AuditLog;
 import io.github.orbit.guardrail.Guardrails;
+import io.github.orbit.sandbox.ObjectKeys;
 import io.github.orbit.topic.TopicAccess;
 import io.github.orbit.topic.TopicAccess.Policy;
 import java.util.Map;
@@ -105,6 +106,10 @@ class SessionService {
       Long bindingVersion,
       Long memoryVersion,
       String agentSessionId) {
+    ObjectKeys.Session scope() {
+      return new ObjectKeys.Session(topicId, userId, sessionId);
+    }
+
     static String newId() {
       return id("s");
     }

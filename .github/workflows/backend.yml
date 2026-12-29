@@ -38,9 +38,16 @@ jobs:
           java-version: '25'
           cache: maven
           cache-dependency-path: backend/pom.xml
+      - run: node --test local/edvabe/conversation.test.mjs
+        working-directory: .
       - run: ./mvnw -B verify
       - run: python3 local/audit_migration_check.py
         working-directory: .
+      - run: python3 -m pip install boto3==1.45.8
+      - run: python3 local/seaweed_check.py
+        working-directory: .
+      - run: python3 -m unittest workspace_test native_test
+        working-directory: local
       - run: python3 local/check.py
         working-directory: .
       - run: npx playwright install --with-deps --only-shell chromium

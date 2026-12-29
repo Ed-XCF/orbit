@@ -50,13 +50,18 @@ class RemoteEngine implements Engine {
       }
       if (!expected.equals(checked(agent.ping(box)))) throw new InvalidResponse("Binding mismatch");
       return true;
+    } catch (HttpClientErrorException.Conflict conflict) {
+      if ("rebuild_required"
+          .equals(json.readTree(conflict.getResponseBodyAsString()).path("code").asString()))
+        throw new RebuildRequired();
+      throw conflict;
     } catch (HttpClientErrorException.Forbidden
         | HttpClientErrorException.UnprocessableContent rejected) {
       return false;
     }
   }
 
-  public Map<String, String> files(String box, Map<String, String> previous, String output) {
+  public Map<String, String> files(String box, Map<String, String> previous) {
     return platform.files(box, previous);
   }
 

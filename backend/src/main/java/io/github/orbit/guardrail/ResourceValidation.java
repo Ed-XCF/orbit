@@ -30,6 +30,20 @@ public final class ResourceValidation {
         bytes += size(file.getValue());
       }
     }
+    for (var file : resources.templates().entrySet()) {
+      String path = file.getKey();
+      require(SandboxPath.valid("worktree/templates/" + path));
+      for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1))
+        require(!resources.templates().containsKey(path.substring(0, slash)));
+      try {
+        byte[] raw = java.util.Base64.getDecoder().decode(file.getValue());
+        require(java.util.Base64.getEncoder().encodeToString(raw).equals(file.getValue()));
+        require(!Guardrails.embedsCredential(new String(raw, StandardCharsets.UTF_8)));
+        bytes += raw.length;
+      } catch (IllegalArgumentException invalid) {
+        throw new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT);
+      }
+    }
     var helpers = new HashSet<String>();
     for (var helper : resources.helpers()) {
       require(helpers.add(helper.id()) && SandboxPath.validSegment(helper.filename()));

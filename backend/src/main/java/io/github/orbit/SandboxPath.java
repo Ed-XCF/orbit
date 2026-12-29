@@ -5,6 +5,10 @@ import java.text.Normalizer;
 public final class SandboxPath {
   private SandboxPath() {}
 
+  public static boolean snapshot(String path) {
+    return valid(path) && path.startsWith("history/");
+  }
+
   public static boolean valid(String path) {
     if (path == null || path.length() > 512 || !Normalizer.isNormalized(path, Normalizer.Form.NFC))
       return false;

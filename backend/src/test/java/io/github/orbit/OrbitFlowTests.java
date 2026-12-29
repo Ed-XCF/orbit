@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import io.github.orbit.sandbox.Engine;
+import io.github.orbit.sandbox.MemoryObjects;
+import io.github.orbit.sandbox.ObjectStore;
 import io.github.orbit.sandbox.SimulationClock;
 import io.github.orbit.topic.TopicAccess;
 import java.io.IOException;
@@ -27,7 +29,6 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -36,6 +37,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -239,11 +241,9 @@ class OrbitFlowTests {
     assertThat(events)
         .contains("run.started", "message.delta", "**** 1234", "run.completed")
         .doesNotContain("62220200");
-    String artifact = run + "/artifacts/report";
-    assertThat(call(artifact, null, null, "bob", null).statusCode()).isEqualTo(404);
-    var download = call(artifact, null, null, owner, null);
-    assertThat(download.statusCode()).isEqualTo(200);
-    assertThat(download.body()).contains("**** 1234").doesNotContain("62220200", "核对发票");
+    for (String endpoint : List.of("/artifacts", "/artifacts/report")) {
+      assertThat(call(run + endpoint, null, null, owner, null).statusCode()).isEqualTo(404);
+    }
     String replay = call(stream, null, null, owner, "2").body();
     assertThat(replay)
         .containsOnlyOnce("run.completed")
@@ -269,7 +269,11 @@ class OrbitFlowTests {
     }
   }
 
-  @TempDir static Path storage;
+  @TestBean ObjectStore storage;
+
+  static MemoryObjects storage() {
+    return new MemoryObjects();
+  }
 
   @DynamicPropertySource
   static void configure(DynamicPropertyRegistry registry) {
@@ -295,7 +299,6 @@ class OrbitFlowTests {
       throw new IllegalStateException(failure);
     }
     registry.add("spring.datasource.hikari.schema", () -> schema);
-    registry.add("orbit.object-root", () -> storage.resolve("objects").toString());
   }
 
   @Test
@@ -304,17 +307,13 @@ class OrbitFlowTests {
     var accepted = call(path, input, "first", owner, null);
     String id = json.readTree(accepted.body()).get("run_id").asString();
     var worker = context.getBean("runWorker", Runnable.class);
-    Path root = storage.resolve("objects");
-    Path backup = storage.resolve("backup");
-    if (Files.exists(root)) Files.move(root, backup);
-    Files.createFile(root);
+    ((MemoryObjects) storage).writable = false;
     try {
       for (int i = 0; i < 8; i++) worker.run();
       assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("SAVING");
       assertThat(call(path, input, "second", owner, null).statusCode()).isEqualTo(409);
     } finally {
-      Files.delete(root);
-      if (Files.exists(backup)) Files.move(backup, root);
+      ((MemoryObjects) storage).writable = true;
     }
     worker.run();
     assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("COMPLETED");
@@ -434,7 +433,7 @@ class OrbitFlowTests {
     }
     assertThat(call("/runs/" + id, null, null, owner, null).body()).contains("BLOCKED");
     assertThat(call("/runs/" + id + "/artifacts/report", null, null, owner, null).statusCode())
-        .isEqualTo(403);
+        .isEqualTo(404);
   }
 
   @Test

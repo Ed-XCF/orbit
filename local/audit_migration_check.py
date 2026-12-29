@@ -70,8 +70,10 @@ def verify(objects):
     except ValueError:
         assert sql("select count(*) from orbit_audit_archive") == "1"
     (objects / packed).write_bytes(good)
+    sql("create table orbit_artifact (artifact_id text)")
     migrate(objects)
     migrate(objects)
+    assert sql("select to_regclass(current_schema() || '.orbit_artifact') is null") == "t"
     assert sql("select max_per_user from orbit_capacity") == "7"
     assert sql("select to_regclass('orbit_rule') is null") == "t"
     assert sql(

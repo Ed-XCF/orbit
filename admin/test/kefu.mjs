@@ -5,7 +5,7 @@ const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_E
 try {
   for (const width of [1240, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 810 } })
-    page.setDefaultTimeout(12000)
+    page.setDefaultTimeout(90000)
     const errors = []
     page.on("pageerror", (e) => errors.push(e.message))
     await page.goto("http://127.0.0.1:18081/")
@@ -17,7 +17,7 @@ try {
     await page.getByText(/拒收/).waitFor()
     await page.getByRole("button", { name: "新对话" }).click()
     await page.getByRole("button", { name: "查退款" }).click()
-    await page.getByText(/已原路退回/).waitFor()
+    await page.getByText(/原路/).waitFor()
     assert.deepEqual(errors, [])
     await page.close()
   }

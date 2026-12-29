@@ -33,13 +33,20 @@ def platform(root):
     assert info["session_id"] == session and info["sandbox_id"] == box
     assert "guard_version" not in info and "max_bytes" not in info
     wait_sql(f"select count(*) from orbit_memory where source_run='{run}'", "1")
-    warm = submit(session, "删除报告")
+    warm = submit(session, "写入文件 worktree/artifacts/report.txt")
     events = call(f"/runs/{warm}/events/stream")
     assert box == box_of(warm) and "历史 1" in events and "核对税率" not in events
+    assert "worktree/artifacts/report.txt" in json.loads(
+        (root / box / "files.json").read_text()
+    )
+    assert set(call(api + "/manifest", token=PLATFORM, base=CLOUD)) == {
+        "history/orbit.json",
+        "history/turn-count",
+    }
     reads = [
         json.loads(row) for row in (root / box / "transfers").read_text().splitlines()
     ]
-    assert reads[-1] == ["history/messages.json"], reads
+    assert reads[-1] == ["history/turn-count"], reads
     assert (root / "created").read_text().splitlines().count(box) == 1
     wait_sql(f"select state from orbit_binding where sandbox_id='{box}'", "TERMINATED")
     cold = submit(session, "核实恢复")
@@ -60,19 +67,23 @@ def platform(root):
     assert recovery == ["SANDBOX_CREATE", "SNAPSHOT_RESTORE", "SANDBOX_INIT"], recovery
     rebuilt = box_of(cold)
     restored = json.loads((root / rebuilt / "restored").read_text())
-    assert rebuilt != box and "worktree/report.txt" not in restored
-    assert "worktree/财务/发票明细.txt" in restored
+    assert rebuilt != box and "worktree/artifacts/report.txt" not in restored
+    assert set(restored) == {"history/orbit.json", "history/turn-count"}
     print(
-        "PASS: independent platform credentials, warm reuse, incremental reads, cold recovery and deletions"
+        "PASS: independent platform credentials, warm reuse, incremental reads, cold recovery and workspace disposal"
     )
 
 
-def memory_policy(root):
+def memory_policy(root, bucket):
     tag = "仅限财务小组"
     session = call("/sessions", {"topic_id": "finance"}, expected=201)["session_id"]
     run = submit(session, "记住：" + tag)
     assert "run.completed" in call(f"/runs/{run}/events/stream")
     wait_sql(f"select count(*) from orbit_memory where source_run='{run}'", "1")
+
+    version = sql(f"select version from orbit_memory where source_run='{run}'")
+    key = f"topics/finance/users/alice/memory/{version}/preferences.json"
+    assert tag in bucket.Object(key).get()["Body"].read().decode()
 
     def memory(topic, user):
         sid = call("/sessions", {"topic_id": topic}, expected=201, user=user)[
@@ -108,7 +119,7 @@ def memory_policy(root):
     )
 
 
-def audit(root):
+def audit(bucket):
     session = call("/sessions", {"topic_id": "finance"}, expected=201)["session_id"]
     call(
         f"/sessions/{session}/runs",
@@ -137,8 +148,8 @@ def audit(root):
     assert "run.cancelled" in call(f"/runs/{run}/events/stream")
     wait_sql(f"select archive_id is not null from orbit_run where run_id='{run}'", "t")
     key = sql(f"select archive_id from orbit_run where run_id='{run}'")
-    objects = root.parent / "objects"
-    archive = json.loads((objects / key).read_text())
+    assert f"/events/{run}/" in key
+    archive = json.loads(bucket.Object(key).get()["Body"].read())
     assert "audits" not in archive, "business event packs must not contain audits"
     timeline = call(f"/runs/{run}/audit")["events"]
     actions = {e["action"] for e in timeline}

@@ -12,12 +12,10 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -130,8 +128,6 @@ class SessionController {
     events.send(user, run, start, response.getOutputStream());
   }
 
-  private final ArtifactService artifacts;
-
   @GetMapping("/runs/{run}/events")
   ResponseEntity<EventStream.Page> history(
       @RequestAttribute("actor") String user,
@@ -141,31 +137,5 @@ class SessionController {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(events.page(user, run, after, limit));
-  }
-
-  @GetMapping("/runs/{run}/artifacts")
-  ResponseEntity<ArtifactService.Catalog> catalog(
-      @RequestAttribute("actor") String user, @PathVariable String run) {
-    return ResponseEntity.ok()
-        .cacheControl(CacheControl.noStore())
-        .body(artifacts.catalog(user, run));
-  }
-
-  @GetMapping("/runs/{run}/artifacts/{artifact}")
-  ResponseEntity<String> report(
-      @RequestAttribute("actor") String user,
-      @PathVariable String run,
-      @PathVariable String artifact) {
-    var file = artifacts.download(user, run, artifact);
-    return ResponseEntity.ok()
-        .cacheControl(CacheControl.noStore())
-        .contentType(new MediaType("text", "plain", StandardCharsets.UTF_8))
-        .header(
-            HttpHeaders.CONTENT_DISPOSITION,
-            ContentDisposition.attachment()
-                .filename(file.filename(), StandardCharsets.UTF_8)
-                .build()
-                .toString())
-        .body(file.text());
   }
 }

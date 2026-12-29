@@ -1,6 +1,5 @@
 """Run against a disposable schema and isolated service processes."""
 
-import demo
 import argparse
 import json
 import os
@@ -9,9 +8,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+import demo
 from console_check import console
 from execution_check import execution
 from lifecycle import audit, memory_policy, platform, policy_switch
+from object_layout import check_references
 from races import (
     cancellation_in_flight,
     disable_topic_while_running,
@@ -26,6 +27,7 @@ from recovery import (
     interrupted_delivery,
     unknown_execution,
 )
+from seaweed import seaweed
 from support import (
     ADMIN,
     BASE,
@@ -84,17 +86,23 @@ def administration():
         )
         == "1|REDACTED"
     )
-    assert "**** 1234" in call("/runs/" + run + "/artifacts/report")
     call(topic + "/active", {"version": 1, "enabled": False}, token=ADMIN)
     call("/sessions", {"topic_id": "review"}, user="new-user", expected=403)
-    for resource in (stream, "/runs/" + run + "/artifacts/report"):
-        call(resource, expected=403)
+    call(stream, expected=403)
     print(
         "PASS: admin credentials, immutable releases, topic checks, publish, disabled topic"
     )
 
 
-def scenario(root, restart):
+def clone_resources(bucket, topic):
+    prefix = f"topics/{topic}/resources/1/"
+    for obj in bucket.objects.filter(Prefix=prefix):
+        bucket.Object(obj.key.replace("/resources/1/", "/resources/2/")).put(
+            Body=obj.get()["Body"].read(), IfNoneMatch="*"
+        )
+
+
+def scenario(root, restart, bucket):
     session = call("/sessions", {"topic_id": "finance"}, expected=201)["session_id"]
     path = "/sessions/" + session + "/runs"
     call(path, {"input": "password=no"}, key="blocked", expected=422)
@@ -106,40 +114,20 @@ def scenario(root, restart):
     ), events
     tail = call(stream, **{"Last-Event-ID": "2"})
     assert "message.delta" not in tail and "id: 3" in tail and "run.completed" in tail
-    report = "/runs/" + run + "/artifacts/report"
-    assert "**** 1234" in call(report)
-    call(report, user="bob", expected=404)
-    catalog = "/runs/" + run + "/artifacts"
+    for suffix in ("/artifacts", "/artifacts/report"):
+        call("/runs/" + run + suffix, expected=404)
+    assert (
+        sql("select to_regclass(current_schema() || '.orbit_artifact') is null") == "t"
+    )
+    assert sql("select count(*) from orbit_audit where action like 'ARTIFACT_%'") == "0"
     history = "/runs/" + run + "/events"
     for resource, body in (
-        (catalog, None),
         (history, None),
         ("/runs/" + run, None),
         ("/runs/" + run + "/cancel", {}),
         (stream, None),
     ):
         call(resource, body, user="bob", expected=404)
-    assets = call(catalog)["artifacts"]
-    assert {a["filename"] for a in assets} == {
-        "report.txt",
-        "发票明细.txt",
-        "不可交付",
-    }, assets
-    assert all(a["version"] == run and "worktree" not in str(a) for a in assets)
-    assert "history" not in str(assets)
-    for item in assets:
-        url = catalog + "/" + item["artifact_id"]
-        if item["filename"] == "不可交付":
-            assert item["delivery"] == "BLOCKED"
-            call(url, expected=403)
-        else:
-            assert item["delivery"] == "REDACTED"
-            text = call(url)
-            assert "**** 1234" in text and "62220200" not in text
-    call(
-        catalog + "/" + sql(f"select snapshot_id from orbit_run where run_id='{run}'"),
-        expected=404,
-    )
     page = call(history + "?after=1&limit=1")
     assert page["events"][0]["id"] == 2 and page["last_id"] == 3 and page["has_more"]
     assert "**** 1234" in str(page) and "62220200" not in str(page)
@@ -188,9 +176,7 @@ def scenario(root, restart):
     assert "run.completed" in call(stream)
     sql("update orbit_topic set block_output=true where topic_id='finance'")
     assert "**** 1234" in call(stream)
-    assert "**** 1234" in call(report)
     assert "**** 1234" in str(call(history))
-    assert assets == call(catalog)["artifacts"]
     sql("update orbit_topic set block_output=false where topic_id='finance'")
     call(path, {"input": "投资建议"}, key="topic", expected=422)
     pause = Path(root, "cloud", "pause")
@@ -270,25 +256,23 @@ def scenario(root, restart):
     assert replay.count("run.completed") == 1 and "62220200" not in replay, replay
     assert not (cloud / "drop-receipt").exists()
     # Test immutable release changes while a box is still warm.
+    clone_resources(bucket, "finance")
     sql(
         "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants) select topic_id,2,image,'新技能',audience,resources_id,mcp_grants from orbit_release where topic_id='finance' and version=1;update orbit_topic set policy_version=2 where topic_id='finance';commit"
     )
     fresh = submit(session, "加载新版")
     assert "新技能" in call("/runs/" + fresh + "/events/stream")
-    removed = submit(session, "删除报告")
-    assert "run.completed" in call("/runs/" + removed + "/events/stream")
-    call("/runs/" + removed + "/artifacts/report", expected=404)
-    # A stale initialization cannot resurrect a removed file.
-    box = sql(f"select sandbox_id from orbit_run where run_id='{removed}'")
+    # A stale initialization cannot reintroduce an export.
+    box = sql(f"select sandbox_id from orbit_run where run_id='{fresh}'")
     original = json.loads((cloud / box / "session.json").read_text())
     stale = {
         "instance": json.loads((cloud / box / "instance.json").read_text()),
         "skills": original["skills"],
         "memory": original["memory"],
-        "files": {"history/messages.json": "[]", "worktree/report.txt": "old"},
+        "files": {"history/orbit.json": "{}", "artifacts/report.txt": "b2xk"},
     }
     call(f"/boxes/{box}/provision", stale, token=PLATFORM, base=CLOUD)
-    assert "worktree/report.txt" not in call(
+    assert "artifacts/report.txt" not in call(
         f"/boxes/{box}/manifest", token=PLATFORM, base=CLOUD
     )
     # A second Orbit process must pick up a live run using its existing cursor.
@@ -347,6 +331,7 @@ def scenario(root, restart):
     gap.unlink()
     assert "run.failed" in call("/runs/" + lost + "/events/stream")
     assert sql(f"select count(*) from orbit_resolution where run_id='{lost}'") == "1"
+    clone_resources(bucket, "contracts")
     sql(
         "begin; insert into orbit_release(topic_id,version,image,skills,audience,resources_id,mcp_grants) select topic_id,2,'unknown','示例',audience,resources_id,mcp_grants from orbit_release where topic_id='contracts' and version=1;update orbit_topic set policy_version=2 where topic_id='contracts';commit"
     )
@@ -381,10 +366,12 @@ if __name__ == "__main__":
         ],
     )
     only = parser.parse_args().only
-    with tempfile.TemporaryDirectory() as root:
+    if only == "edvabe":
+        os.environ["ORBIT_OFFLINE_MODEL"] = "1"
+    with tempfile.TemporaryDirectory() as root, seaweed() as (bucket, s3):
         env = dict(
             os.environ,
-            ORBIT_OBJECT_ROOT=root + "/objects",
+            **s3,
             ORBIT_MOCK_ROOT=root + "/cloud",
             ORBIT_SERVICE_TOKEN=TOKEN,
             ORBIT_ADMIN_TOKEN=ADMIN,
@@ -400,7 +387,7 @@ if __name__ == "__main__":
             SERVER_PORT="18981",
             SPRING_PROFILES_ACTIVE="local",
             ORBIT_POLL_MS="100",
-            ORBIT_IDLE_SECONDS="1",
+            ORBIT_IDLE_SECONDS="5" if only == "edvabe" else "1",
             ORBIT_ARCHIVE_SECONDS="1",
         )
         env["ORBIT_SANDBOX"] = "edvabe" if only == "edvabe" else "mock"
@@ -422,7 +409,10 @@ if __name__ == "__main__":
                 sql(Path("sql", file).read_text())
             if Path("local/cloud.py").exists():
                 processes.append(
-                    subprocess.Popen([sys.executable, "local/cloud.py"], env=env)
+                    subprocess.Popen(
+                        [sys.executable, "local/cloud.py"],
+                        env={k: v for k, v in env.items() if k not in s3},
+                    )
                 )
                 wait_for(CLOUD + "/health", processes[-1])
             processes.append(
@@ -458,9 +448,9 @@ if __name__ == "__main__":
                 failover(cloud, restart)
                 first_ticket(cloud)
             if only in (None, "memory"):
-                memory_policy(cloud)
+                memory_policy(cloud, bucket)
             if only in (None, "audit"):
-                audit(cloud)
+                audit(bucket)
             if only in (None, "partial"):
                 cancelled_text(cloud)
             if only in (None, "policy"):
@@ -511,11 +501,11 @@ if __name__ == "__main__":
                     check=True,
                 )
             if only in (None, "console"):
-                console(cloud)
+                console(cloud, bucket)
             if only in (None, "admin"):
                 administration()
             if only in (None, "scenario"):
-                scenario(root, restart)
+                scenario(root, restart, bucket)
             if only in (None, "execution"):
                 execution(cloud)
             if only in (None, "races"):
@@ -529,6 +519,7 @@ if __name__ == "__main__":
                 stale_preparation(cloud, peer)
                 simultaneous_nodes(cloud, peer)
                 disable_topic_while_running(cloud, peer)
+            check_references(bucket)
         finally:
             for process in reversed(processes):
                 if process.poll() is None:

@@ -26,8 +26,8 @@ class SimulatedEngine implements Engine, SimulationClock {
     /* No live process in deterministic tests. */
   }
 
-  public Map<String, String> files(String box, Map<String, String> previous, String output) {
-    return Map.of("worktree/report.txt", output, "history/messages.json", "[]");
+  public Map<String, String> files(String box, Map<String, String> previous) {
+    return Map.of("history/orbit.json", "{}");
   }
 
   @Override

@@ -3,6 +3,7 @@
 Bun.serve({
   hostname: "0.0.0.0",
   port: 8080,
+  idleTimeout: 150,
   async fetch(request) {
     const path = new URL(request.url).pathname
     if (path !== "/v1/models" && path !== "/v1/chat/completions") {

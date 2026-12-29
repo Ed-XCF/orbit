@@ -545,6 +545,9 @@ function ReleaseView({ config: c }: { config: Config }) {
       <h3>
         <Box size={17} /> 资源清单
       </h3>
+      {Object.keys(c.resources.templates ?? {}).map((path) => (
+        <p className="break-all" key={path}>初始文件 · {path}</p>
+      ))}
       {c.resources.skills.map((skill) => (
         <details key={skill.id}>
           <summary>{skill.name} · Skill</summary>

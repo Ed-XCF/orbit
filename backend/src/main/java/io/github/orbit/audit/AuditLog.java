@@ -44,7 +44,6 @@ public class AuditLog {
           "audience",
           "tool",
           "revision",
-          "artifact_id",
           "delivery",
           "reason",
           "channel",

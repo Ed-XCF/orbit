@@ -121,3 +121,11 @@ test("服务同步只保留原授权与当前目录的交集", () => {
   assert.deepEqual(syncServices(previous, { ...previous, servers: [] }).resources.servers, [])
   assert.deepEqual(s.tools, ["read", "refund"])
 })
+
+test("初始文件的新增和删除计入发布范围", () => {
+  const before = newConfiguration("客服", "", "example")
+  const after = structuredClone(before)
+  after.resources.templates = { "财务/模板.xlsx": "AP8=" }
+  assert.deepEqual(changes(before, after), ["初始文件"])
+  assert.deepEqual(changes(after, before), ["初始文件"])
+})

@@ -5,6 +5,7 @@ import io.github.orbit.sandbox.Engine;
 import io.github.orbit.sandbox.SnapshotStore;
 import io.github.orbit.topic.TopicAccess;
 import io.github.orbit.topic.TopicAccess.Policy;
+import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -24,7 +25,6 @@ class RunTransitions {
   private final Guardrails guards;
   private final TopicAccess topics;
   private final Engine engine;
-  private final ArtifactService artifacts;
   private final MemoryHistory memory;
   private final ApplicationEventPublisher events;
 
@@ -39,7 +39,6 @@ class RunTransitions {
 
   private final ExecutionAccess execution;
   private final ExecutionAudit executionAudit;
-  private final io.github.orbit.audit.AuditLog audit;
 
   private void revoked(Run run) {
     sessions.check(
@@ -122,7 +121,7 @@ class RunTransitions {
   }
 
   @Transactional(rollbackFor = Exception.class)
-  public Engine.Setup setup(Run run, Map<String, String> files) {
+  public Engine.Setup setup(Run run, Map<String, String> files) throws IOException {
     var s = sessions.session(run.sessionId(), true);
     if (!run.matches(s) || !sessions.find(run.runId(), true).equals(run)) return null;
     var decision = permitted(s, run);
@@ -143,6 +142,18 @@ class RunTransitions {
         p.resourcesId(),
         memory.available(s, decision.current()),
         files);
+  }
+
+  @Transactional(rollbackFor = Exception.class)
+  public void rebuild(Run run) {
+    var session = sessions.session(run.sessionId(), true);
+    if (run.status() != Run.Status.PREPARING
+        || run.dispatched()
+        || !run.matches(session)
+        || !sessions.find(run.runId(), true).equals(run)) return;
+    bindings.block(session.sessionId());
+    bindings.releasing(run.sandboxId());
+    runs.requeue(run.runId());
   }
 
   @Transactional(rollbackFor = Exception.class)
@@ -212,12 +223,7 @@ class RunTransitions {
     runs.saving(run.runId(), report.result(), report.lastEventId());
   }
 
-  record Review(
-      Optional<Policy> policy,
-      Run.Rule reason,
-      Run.Delivery delivery,
-      String visible,
-      String metadata) {}
+  record Review(Optional<Policy> policy, Run.Rule reason, Run.Delivery delivery, String visible) {}
 
   Review inspect(Run run, SessionService.Session session, SnapshotStore.Snapshot snapshot) {
     var policy = topics.lookup(session.topicId(), false);
@@ -235,11 +241,7 @@ class RunTransitions {
             : blocked
                 ? Run.Delivery.BLOCKED
                 : visible.equals(output) ? Run.Delivery.AVAILABLE : Run.Delivery.REDACTED;
-    String metadata =
-        run.engineResult() == Engine.Result.COMPLETED && policy.isPresent()
-            ? artifacts.describe(snapshot.files(), policy.get(), blocked)
-            : null;
-    return new Review(policy, reason, delivery, visible, metadata);
+    return new Review(policy, reason, delivery, visible);
   }
 
   @Transactional(rollbackFor = Exception.class)
@@ -270,18 +272,6 @@ class RunTransitions {
           Map.of());
     }
     bindings.ready(run.sandboxId());
-    if (review.metadata() != null) {
-      runs.register(run.runId(), review.metadata());
-      var c = sessions.context(session, run).versions(version);
-      for (var entry : runs.artifacts(run.runId()))
-        audit.append(
-            c,
-            "ORBIT",
-            "ARTIFACT_CREATE",
-            "SUCCESS",
-            null,
-            Map.of("artifact_id", entry.artifactId(), "delivery", entry.delivery()));
-    }
     sessions.record(run, "SNAPSHOT_SAVE", "SUCCESS", Map.of("phase", "FINAL"));
     if (run.issue() != null) recovered(run);
     bindings.commitSnapshot(run.sessionId(), upload.key());

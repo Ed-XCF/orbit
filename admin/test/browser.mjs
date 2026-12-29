@@ -53,6 +53,15 @@ try {
   await submit("创建主题")
   await text("未发布")
 
+  await click("管理初始文件")
+  await input("上传文件").setInputFiles({
+    name: "核对模板.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from([0, 255]),
+  })
+  await text("核对模板.xlsx")
+  await save()
+  await page.reload()
+  await login()
+  await text("核对模板.xlsx")
   const dir = join(folder, "invoice")
   await mkdir(join(dir, "scripts"), { recursive: true })
   await writeFile(join(dir, "SKILL.md"), "核对采购清单")

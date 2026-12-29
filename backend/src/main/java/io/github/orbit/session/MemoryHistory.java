@@ -1,9 +1,11 @@
 package io.github.orbit.session;
 
 import io.github.orbit.guardrail.Guardrails;
+import io.github.orbit.sandbox.PublishedObjects;
 import io.github.orbit.topic.MemorySource;
 import io.github.orbit.topic.TopicAccess;
 import io.github.orbit.topic.TopicAccess.Policy;
+import java.io.IOException;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -12,6 +14,7 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class MemoryHistory implements MemorySource {
+  private final Optional<PublishedObjects> objects;
   private final SessionService sessions;
   private final TopicAccess topics;
   private final Guardrails guards;
@@ -34,9 +37,12 @@ public class MemoryHistory implements MemorySource {
         .map(policy -> new Preference(s.topicId(), s.userId(), text, sessions.context(s, run)));
   }
 
-  String available(SessionService.Session session, Policy policy) {
+  String available(SessionService.Session session, Policy policy) throws IOException {
     if (session.agentSessionId() != null || session.memoryVersion() == 0) return "";
-    return topics.memory(session.topicId(), session.userId(), session.memoryVersion()).stream()
+    String topic = session.topicId();
+    String user = session.userId();
+    long version = session.memoryVersion();
+    return objects.orElseThrow().memory(topics.publishedMemory(topic, user, version)).stream()
         .filter(text -> safe(policy, text))
         .collect(Collectors.joining("\n"));
   }

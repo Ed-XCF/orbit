@@ -4,6 +4,7 @@ import static io.github.orbit.LiteralRule.matches;
 
 import io.github.orbit.EngineName;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
+import io.github.orbit.sandbox.PublishedObjects;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -75,8 +76,8 @@ public class TopicAccess {
     return topics.memoryVersion(topic, user);
   }
 
-  public List<String> memory(String topic, String user, long version) {
-    return topics.memory(topic, user, version);
+  public PublishedObjects.Memory publishedMemory(String topic, String user, long version) {
+    return topics.publishedMemory(topic, user, version);
   }
 
   public void requireAll(List<String> ids) {

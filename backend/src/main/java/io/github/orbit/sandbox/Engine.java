@@ -30,7 +30,7 @@ public interface Engine {
 
   void terminate(String box);
 
-  Map<String, String> files(String box, Map<String, String> previous, String output);
+  Map<String, String> files(String box, Map<String, String> previous);
 
   default boolean running(Command command) {
     return query(command, 0)
@@ -56,6 +56,8 @@ public interface Engine {
       super(message);
     }
   }
+
+  final class RebuildRequired extends IllegalStateException {}
 
   final class ExecutionUnknown extends IllegalStateException {}
 

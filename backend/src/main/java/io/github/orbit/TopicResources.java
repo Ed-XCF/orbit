@@ -13,7 +13,22 @@ import java.util.Map;
 public record TopicResources(
     @NotNull @Size(max = 64) List<@NotNull @Valid Skill> skills,
     @NotNull @Size(max = 32) List<@NotNull @Valid Server> servers,
-    @NotNull @Size(max = 32) List<@NotNull @Valid Helper> helpers) {
+    @NotNull @Size(max = 32) List<@NotNull @Valid Helper> helpers,
+    @com.fasterxml.jackson.annotation.JsonInclude(
+            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @Size(max = 256)
+        Map<@NotBlank @Size(max = 480) String, @NotNull @Size(max = 11184812) String> templates) {
+  public TopicResources {
+    templates =
+        templates == null
+            ? Map.of()
+            : java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(templates));
+  }
+
+  public TopicResources(List<Skill> skills, List<Server> servers, List<Helper> helpers) {
+    this(skills, servers, helpers, Map.of());
+  }
+
   private static final String ID = "[a-z0-9_-]{1,128}";
 
   public record Skill(

@@ -1,15 +1,20 @@
 """Start an isolated, persistent local console with simulated enterprise services."""
 
-import demo as fixtures
-import json
 import argparse
+import json
 import os
 import re
 import secrets
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
+import demo as fixtures
 import support
+from live_model import provider
+from object_layout import check_references
+from seaweed import seaweed
 
 ORBIT = "http://127.0.0.1:18080"
 CLOUD = "http://127.0.0.1:18082"
@@ -42,12 +47,10 @@ def seed(token):
     )
 
 
-def main():
+def main(model):
     parser = argparse.ArgumentParser()
     parser.add_argument("--kefu", action="store_true")
     demo = parser.parse_args().kefu
-    if demo and os.environ.get("ORBIT_SANDBOX", "mock") != "mock":
-        parser.error("--kefu uses the local mock engine")
     os.umask(0o077)
     home = Path(
         os.environ.get("ORBIT_PREVIEW_ROOT", Path.home() / ".orbit" / "preview")
@@ -94,9 +97,10 @@ def main():
         ORBIT_KEFU="1" if demo else "0",
         ORBIT_MOCK_PORT="18082",
         ORBIT_MOCK_ROOT=str(home / "cloud"),
-        ORBIT_OBJECT_ROOT=str(home / "objects"),
         ORBIT_URL=ORBIT,
-        ORBIT_SANDBOX=os.environ.get("ORBIT_SANDBOX", "mock"),
+        ORBIT_SANDBOX="edvabe",
+        ORBIT_OFFLINE_MODEL="0",
+        ORBIT_IDLE_SECONDS="180",
         ORBIT_AGENT_URL=CLOUD,
         ORBIT_SANDBOX_IMAGES=",".join(fixtures.IMAGES),
         ORBIT_MCP_DISCOVERY_ENDPOINTS=fixtures.endpoints(CLOUD),
@@ -107,16 +111,29 @@ def main():
         ORBIT_AGENT_TOKEN=support.INTERNAL,
         ORBIT_IDENTITY_TOKEN=support.IDENTITY,
     )
+    with seaweed(home) as (bucket, s3):
+        check_references(bucket)
+        run_services(env, model, s3, fresh, token, token_file, demo)
+
+
+def run_services(env, model, s3, fresh, token, token_file, demo):
     processes = []
     try:
         for args, url in [
-            (["python3", "local/cloud.py"], CLOUD + "/health"),
+            ([sys.executable, "local/cloud.py"], CLOUD + "/health"),
             (
-                ["java", "-jar", "backend/target/orbit-0.0.1-SNAPSHOT.jar"],
+                ["node", "local/backend.mjs"],
                 ORBIT + "/actuator/health",
             ),
         ]:
-            processes.append(subprocess.Popen(args, env=env))
+            processes.append(
+                subprocess.Popen(
+                    args,
+                    env=dict(env, **model)
+                    if args[0] == sys.executable
+                    else dict(env, **s3, ORBIT_PREVIEW_ROOT=str(token_file.parent)),
+                )
+            )
             support.wait_for(url, processes[-1])
         if fresh:
             fixtures.seed(ORBIT, CLOUD, token)
@@ -139,4 +156,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+
+    def stop(*_):
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, stop)
+    with provider(os.environ["ORBIT_CLAUDE_SETTINGS"]) as model:
+        main(model)

@@ -5,16 +5,19 @@ cd "$(dirname "$0")/../.."
 mode=${1:-serve}
 case "$mode" in
   serve) ;;
+  preview)
+    : "${ORBIT_CLAUDE_SETTINGS:?Set the path to your Claude Code DeepSeek settings}"
+    ;;
   check)
     export ORBIT_DATABASE_URL="${ORBIT_DATABASE_URL:-jdbc:postgresql://127.0.0.1:5432/postgres}"
     export ORBIT_DATABASE_USERNAME="${ORBIT_DATABASE_USERNAME:-$(id -un)}"
     export ORBIT_DATABASE_PASSWORD="${ORBIT_DATABASE_PASSWORD:-}"
     test -f backend/target/orbit-0.0.1-SNAPSHOT.jar || backend/mvnw -f backend/pom.xml package -DskipTests
     ;;
-  *) echo "Usage: $0 [serve|check]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [serve|check|preview]" >&2; exit 2 ;;
 esac
 
-image=${DSH_IMAGE:-dsh-agent-http:parallel-test}
+image=${DSH_IMAGE:-orbit-dsh-agent:304c7a0}
 platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
 docker build --platform "$platform" --build-arg "DSH_IMAGE=$image" -t orbit-dsh:local local/edvabe
 work=$(mktemp -d)
@@ -49,11 +52,16 @@ docker network inspect orbit-edvabe >/dev/null 2>&1 || docker network create --i
 test "$(docker network inspect --format '{{.Internal}}' orbit-edvabe)" = true
 "$work/orbit-edvabe" serve --port 18984 &
 controller=$!
-if [[ "$mode" == check ]]; then
+if [[ "$mode" != serve ]]; then
   for i in {1..100}; do
     kill -0 "$controller"
     if curl -fsS -H "X-API-Key: edvabe_local" -o /dev/null http://127.0.0.1:18984/health 2>/dev/null; then
-      uv run --no-project --with e2b==2.68.1 python local/check.py --only edvabe
+      if [[ "$mode" == preview ]]; then
+        shift
+        uv run --no-project --with e2b==2.68.1 --with boto3==1.45.8 --with botocore==1.45.8 python local/preview.py "$@"
+        exit 0
+      fi
+      uv run --no-project --with e2b==2.68.1 --with boto3==1.45.8 --with botocore==1.45.8 python local/check.py --only edvabe
       exit 0
     fi
     sleep 0.1

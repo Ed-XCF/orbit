@@ -10,6 +10,11 @@ import support
 
 
 def migrate(objects):
+    migrate_policies(objects)
+    support.sql(Path("sql/011_disable_file_export.sql").read_text())
+
+
+def migrate_policies(objects):
     if (
         support.sql("select to_regclass(current_schema() || '.orbit_mcp') is not null")
         == "t"
@@ -44,11 +49,11 @@ def migrate_mcp(objects):
             previous["tools"] = list(dict.fromkeys(previous["tools"] + item["tools"]))
     catalog = (
         json.dumps(
-            dict(
-                skills=[],
-                servers=list(servers.values()),
-                helpers=list(helpers.values()),
-            )
+            {
+                "skills": [],
+                "servers": list(servers.values()),
+                "helpers": list(helpers.values()),
+            }
         )
         .encode()
         .hex()

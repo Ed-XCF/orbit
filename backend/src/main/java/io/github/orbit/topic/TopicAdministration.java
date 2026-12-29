@@ -102,6 +102,8 @@ class TopicAdministration {
             : before.resources();
     if (!config.resources().skills().equals(previous.skills()))
       audit.configuration(topic, null, "SKILL_UPDATE", detail);
+    if (!config.resources().templates().equals(previous.templates()))
+      audit.configuration(topic, null, "TEMPLATE_UPDATE", detail);
     if (!config.resources().servers().equals(previous.servers()))
       audit.configuration(topic, null, "MCP_UPDATE", detail);
     if (!config.resources().helpers().equals(previous.helpers()))
@@ -130,13 +132,14 @@ class TopicAdministration {
       String topic,
       TopicCatalog.Publication publication,
       TopicCatalog.Configuration config,
+      long version,
       String key,
       String mcp) {
     // Claim exactly the draft that was staged outside the transaction.
     if (topics.clearDraft(topic, publication.revision(), true) != 1)
       throw new ServiceException(HttpStatus.CONFLICT);
     var before = topics.summary(topic).orElseThrow();
-    var version = topics.nextVersion(topic);
+    if (version != topics.nextVersion(topic)) throw new ServiceException(HttpStatus.CONFLICT);
     var resources = config.resources();
     registry.check(resources);
     var names =

@@ -1,13 +1,12 @@
 """Exercise the admin console contract against the packaged service."""
 
 import json
+
 import demo
-from support import CLOUD
-
-from support import ADMIN, call, sql, submit, wait_sql
+from support import ADMIN, CLOUD, call, sql, submit, wait_sql
 
 
-def console(cloud):
+def console(cloud, bucket):
     path = "/admin/topics"
     call(path, expected=401)
     listing = call(path, token=ADMIN)
@@ -37,12 +36,13 @@ def console(cloud):
     cfg = detail["configuration"]
     call(
         topic + "/draft",
-        dict(configuration=dict(cfg, image="not-configured")),
+        {"configuration": dict(cfg, image="not-configured")},
         token=ADMIN,
         expected=422,
     )
     cfg["name"] = "预算复核"
     resources = cfg["resources"]
+    resources["templates"] = {"财务/模板.xlsx": "AP8="}
     resources["skills"].append(
         {
             "name": "差异比对",
@@ -73,6 +73,9 @@ def console(cloud):
     )
     registry = call("/admin/mcp", token=ADMIN)
     catalog = registry["resources"]
+    catalog["templates"] = {"invoice.xlsx": "AP8="}
+    call("/admin/mcp", registry, token=ADMIN, expected=422)
+    del catalog["templates"]
     catalog["servers"] = [
         s for s in catalog["servers"] if s["audience"] != "contract-mcp"
     ] + [server]
@@ -99,6 +102,11 @@ def console(cloud):
     def admin(action="", body=None, expected=200):
         return call(topic + action, body, token=ADMIN, expected=expected)
 
+    initial = resources["templates"]
+    for invalid in ({"../escape": "AA=="}, {"bad": "!"}, {"a": "", "a/b": ""}):
+        resources["templates"] = invalid
+        admin("/draft", payload, 422)
+    resources["templates"] = initial
     server["endpoint"] = "https://wrong.example.com/mcp"
     admin("/draft", payload, 422)
     server["endpoint"] = endpoint
@@ -110,12 +118,11 @@ def console(cloud):
     helper["content"] = (
         "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
     )
-    objects = cloud.parent / "objects"
     admin("/draft", payload, 422)
     assert not any(
-        b"-----BEGIN PRIVATE KEY-----" in p.read_bytes()
-        for p in objects.glob("*")
-        if len(p.name) == 64
+        b"-----BEGIN PRIVATE KEY-----" in p.get()["Body"].read()
+        for p in bucket.objects.all()
+        if "/resources/" in p.key
     )
     helper["content"] = program
     resources["skills"][1]["files"]["नमस्ते.md"] = "目录文件"
@@ -156,6 +163,12 @@ def console(cloud):
     result = call("/runs/" + run + "/events/stream")
     assert "run.completed" in result and "差异比对" in result, result
     box = sql(f"select sandbox_id from orbit_run where run_id='{run}'")
+    assert (
+        json.loads((cloud / box / "files.json").read_text())[
+            "worktree/templates/财务/模板.xlsx"
+        ]
+        == "AP8="
+    )
     readonly = cloud / box / "resources"
     assert (readonly / "skills/match/scripts/main.py").read_text() == "print('mock')"
     assert (readonly / "skills/match/नमस्ते.md").read_text() == "目录文件"
@@ -216,15 +229,15 @@ def console(cloud):
     key = sql(
         f"select resources_id from orbit_release where topic_id='budget' and version={current}"
     )
-    obj = cloud.parent / "objects" / key
-    offline = obj.with_suffix(".offline")
-    obj.rename(offline)
+    obj = bucket.Object(f"topics/budget/resources/{current}/mcp/{key}")
+    original = obj.get()["Body"].read()
+    obj.delete()
     try:
         cold = submit(session, "资源对象暂不可用")
         wait_sql(
             f"select issue from orbit_run where run_id='{cold}'", "STORAGE_FAILURE"
         )
     finally:
-        offline.rename(obj)
+        obj.put(Body=original)
     assert "run.completed" in call("/runs/" + cold + "/events/stream")
     print("PASS: unavailable published resources report a storage failure and resume")

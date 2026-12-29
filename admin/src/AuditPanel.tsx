@@ -48,13 +48,12 @@ const actions: Record<string, string> = {
   RUNTIME_UPDATE: "修改运行设置",
   MCP_UPDATE: "修改 MCP 服务",
   EXCHANGE_UPDATE: "修改换票程序",
+  TEMPLATE_UPDATE: "修改初始文件",
   SKILL_UPDATE: "修改 Skill",
   SNAPSHOT_SAVE: "保存快照",
   SNAPSHOT_RESTORE: "恢复快照",
   MEMORY_LOAD: "加载记忆",
   MEMORY_SAVE: "保存记忆",
-  ARTIFACT_CREATE: "生成文件",
-  ARTIFACT_DOWNLOAD: "下载文件",
 }
 const results: Record<string, string> = {
   SUCCESS: "成功",

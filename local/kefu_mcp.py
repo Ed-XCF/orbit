@@ -1,15 +1,16 @@
-"""Read-only local MCP fixture and deterministic tool selection for kefu."""
+"""Read-only local MCP fixture and tool dispatch for kefu."""
 
 import json
 import re
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
-from execution import Denied
 import demo
+from execution import Denied
 
 CUSTOMER = json.loads((demo.ROOT / "customer.json").read_text())
 AUDIENCE = CUSTOMER["AUDIENCE"]
@@ -18,7 +19,6 @@ ENDPOINT = SERVICE["endpoint"]
 ADDRESS = urlsplit(ENDPOINT)
 TOOLS = {name: CUSTOMER["TOOLS"][name] for name in SERVICE["tools"]}
 ORDERS = CUSTOMER["ORDERS"]
-ASK_ORDER = CUSTOMER["ASK_ORDER"]
 ORDER = re.compile(r"(?<![A-Z0-9])[A-Z]?\d{4,}(?![A-Z0-9])")
 tickets = {}
 lock = threading.Lock()
@@ -145,33 +145,48 @@ def lookup(ticket, tool, order):
             tickets.pop(key, None)
 
 
-def answer(prompt, history, execution, issue):
-    if "人工" in prompt:
-        return CUSTOMER["HUMAN"]
-    order = ORDER.search(prompt.upper())
-    intent = prompt
-    if order and history and history[-1]["output"] == ASK_ORDER:
-        intent = prompt + " " + history[-1]["input"]
-    if not order and not re.search(
-        "物流|快递|包裹|到|退|订单|发货|在哪|进度|钱|费用|价格|送达|几天", prompt
-    ):
-        return CUSTOMER["WELCOME"]
-    for turn in reversed(history):
-        if order:
-            break
-        order = ORDER.search(turn["input"].upper())
-    if not order:
-        return ASK_ORDER
-    if re.search("退|到账", intent):
-        tool = "refund"
-    elif re.search("物流|快递|包裹|到|发货|在哪|送达|几天", intent):
-        tool = "shipping"
-    else:
-        tool = "order"
-    if not any(
-        s["audience"] == AUDIENCE and s["endpoint"] == ENDPOINT
-        for s in execution.servers
-    ):
+def respond(chat, candidates, execution, issue):
+    """Translate a text-only dsh-agent turn to a single authorized MCP call."""
+    service = next(
+        (
+            s
+            for s in execution.servers
+            if s["audience"] == AUDIENCE and s["endpoint"] == ENDPOINT
+        ),
+        None,
+    )
+    tools = (
+        {name: TOOLS[name] for name in service["tools"] if name in TOOLS}
+        if service
+        else {}
+    )
+
+    def ask(instructions):
+        now = datetime.now().astimezone().isoformat(timespec="minutes")
+        return chat(f"当前本地时间 {now}。\n{instructions}")
+
+    instructions = CUSTOMER["INSTRUCTIONS"] + json.dumps(tools, ensure_ascii=False)
+    decision = "".join(ask(instructions)).strip()
+    if not decision:
+        raise ValueError("Empty agent response")
+    if not decision.startswith(("{", "```")):
+        yield decision
+        return
+    data = json.loads(
+        decision.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    )
+    if not isinstance(data, dict) or "tool" not in data:
+        raise ValueError("Invalid tool request")
+    tool = data.get("tool")
+    order = data.get("order_id")
+    if not isinstance(tool, str) or tool not in tools:
         raise Denied("MCP")
-    execution.authorize(f"调用工具 {AUDIENCE} {tool}")
-    return lookup(issue(), tool, order.group())
+    if not isinstance(order, str) or not ORDER.fullmatch(order.upper()):
+        raise ValueError("Invalid order number")
+    if order.upper() not in candidates:
+        raise Denied("MCP")
+    execution.tool(AUDIENCE, tool)
+    result = lookup(issue(), tool, order.upper())
+    yield from ask(
+        CUSTOMER["RESULT_INSTRUCTIONS"] + json.dumps(result, ensure_ascii=False)
+    )

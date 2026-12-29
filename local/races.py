@@ -141,13 +141,12 @@ def disable_topic_while_running(root, peer):
             )
             assert b"message.delta" not in response.read()
         call(stream, expected=403)
-        call(f"/runs/{run}/artifacts/report", expected=403)
         wait_sql(f"select status from orbit_run where run_id='{run}'", "CANCELLED")
         assert starts(root, run) == 1
     finally:
         pause.unlink()
         call(topic + "/active", {"version": version, "enabled": True}, token=ADMIN)
-    print("PASS: disabling topic stops live subscription, downloads and active task")
+    print("PASS: disabling topic stops live subscription and active task")
 
 
 def stale_preparation(root, peer):
@@ -157,7 +156,7 @@ def stale_preparation(root, peer):
         session = call("/sessions", {"topic_id": "finance"}, base=peer, expected=201)[
             "session_id"
         ]
-        run = submit(session, "并发初始化")
+        run = submit(session, "写入文件 worktree/report.txt")
         wait_file(root / "create-waiting")
         events = call(f"/runs/{run}/events/stream", base=peer)
         assert "run.completed" in events

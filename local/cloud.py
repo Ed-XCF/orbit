@@ -1,9 +1,8 @@
 """Loopback AGS, dsh-agent, Token Helper, identity and MCP doubles for Orbit."""
 
-import demo
-import importlib
 import hashlib
 import hmac
+import importlib
 import json
 import os
 import re
@@ -18,6 +17,8 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
+import demo
+import native_session
 from execution import (
     Denied,
     Execution,
@@ -45,7 +46,9 @@ if customer_demo:
 mode = os.environ["ORBIT_SANDBOX"]
 if mode == "edvabe":
     import edvabe
-elif mode == "mock":
+elif mode != "mock":
+    raise ValueError("Unknown ORBIT_SANDBOX")
+if customer_demo or mode == "mock":
     # Only load a module selected by the operator in the local fixture directory.
     # MCP uploads are compared to it as data and never imported.
     source = demo.PROGRAM["filename"]
@@ -53,8 +56,6 @@ elif mode == "mock":
         raise ValueError("Expected a local Python module")
     trusted_program = importlib.import_module("fixtures." + Path(source).stem)
     trusted_source = Path(trusted_program.__file__).read_bytes()
-else:
-    raise ValueError("Unknown ORBIT_SANDBOX")
 
 
 box_locks = weakref.WeakValueDictionary()
@@ -67,27 +68,61 @@ def state_lock(box):
         return box_locks.setdefault(box, threading.RLock())
 
 
-def run_agent(folder, path, session):
+credential = re.compile(
+    r"""(?:password|api[_-]?key|token|client[_-]?secret)["']?\s*[:=]|bearer\s+|-----BEGIN .*PRIVATE KEY|\bsk-[a-z0-9_-]{16,}|\[orbit:credential-blocked\]""",
+    re.IGNORECASE,
+)
+
+
+def run_agent(folder, path, session, execution):
     binding = read(folder / "e2b.json")
     prompt = read(path)["input"]
-    for text in edvabe.chat(binding, session, prompt):
-        with state_lock(folder.name):
-            job = read(path)
-            if not job.get("cancelling"):
-                job["fragments"].append(text)
-                write(path, job)
+
+    sandbox = edvabe.Sandbox.connect(binding["id"], timeout=600)
+    state = json.loads(sandbox.files.read(edvabe.history_path(binding["session"])))
+    first = True
+
+    def chat(instructions=""):
+        nonlocal first
+        message = prompt if first else None
+        first = False
+        return edvabe.chat(sandbox, binding, session, state, message, instructions)
+
+    if customer_demo and session["topic_id"] == kefu_mcp.CUSTOMER["TOPIC"]["id"]:
+
+        def issue():
+            if read(path).get("cancelling"):
+                raise PermissionError("Cancelled")
+            return exchange(
+                folder, dict(session, audience=kefu_mcp.AUDIENCE), path.stem
+            )
+
+        orders = kefu_mcp.ORDER.findall(prompt.upper())
+        if orders:
+            state["orders"] = orders
+        stream = kefu_mcp.respond(chat, state.get("orders", []), execution, issue)
+    else:
+        stream = chat()
+    # Assemble before writing any fragments, including split credentials.
+    try:
+        answer = "".join(stream)
+    except (PermissionError, ValueError, HTTPError):
+        edvabe.restore_native(sandbox, binding["session"])
+        raise
+    blocked = credential.search(answer) is not None
 
     # The chat API cannot cancel by Run ID. Keep the lease until the stream ends.
     with state_lock(folder.name):
         job = read(path)
+        job["probes"] = execution.probes
+        if job.get("cancelling") or blocked:
+            edvabe.restore_native(sandbox, binding["session"])
+        else:
+            edvabe.save(sandbox, binding["session"], state)
         if job.get("cancelling"):
             job["result"] = "CANCELLED"
         else:
-            files = read(folder / "files.json")
-            history = json.loads(files["history/messages.json"])
-            history.append({"input": prompt, "output": "".join(job["fragments"])})
-            files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
-            write(folder / "pending.json", files)
+            job["fragments"] = ["[orbit:credential-blocked]" if blocked else answer]
             job["result"] = "COMPLETED"
         write(path, job)
 
@@ -103,6 +138,34 @@ def write(path, obj):
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def initialize_files(data):
+    files = {}
+    for name, value in data["files"].items():
+        if name.startswith("history/") and safe_path(name):
+            files[name] = value
+        else:
+            raise ValueError("Invalid restore path")
+    for name, value in (data.get("resources") or {}).get("templates", {}).items():
+        target = "worktree/templates/" + name
+        if not safe_path(target):
+            raise ValueError("Invalid template path")
+        files[target] = value
+    if not data["files"]:
+        files["history/orbit.json"] = "{}"
+    if "history/orbit.json" not in files:
+        raise ValueError("Missing native history")
+    native_session.resume_state(files)
+    return files
+
+
+def snapshot_files(files):
+    return {
+        name: value
+        for name, value in files.items()
+        if name.startswith("history/") and safe_path(name)
+    }
 
 
 def install_resources(folder, resources):
@@ -209,39 +272,17 @@ def execute(folder, run_id):
             if not path.exists() or read(path)["result"] != "RUNNING":
                 return
             time.sleep(0.05)
-        if customer_demo and session["topic_id"] == kefu_mcp.CUSTOMER["TOPIC"]["id"]:
-            prompt = read(path)["input"]
-            files = read(folder / "files.json")
-            history = json.loads(files["history/messages.json"])
-            reply = kefu_mcp.answer(
-                prompt,
-                history,
-                execution,
-                lambda: exchange(
-                    folder, dict(session, audience=kefu_mcp.AUDIENCE), run_id
-                ),
-            )
-            with lock:
-                job = read(path)
-                if job["result"] != "RUNNING":
-                    return
-                history.append({"input": prompt, "output": reply})
-                files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
-                write(folder / "files.json", files)
-                job.update(
-                    result="COMPLETED", fragments=[reply], probes=execution.probes
-                )
-                write(path, job)
-            return
-        audience = execution.authorize(read(path)["input"])
         if mode == "edvabe":
             try:
-                return run_agent(folder, path, session)
+                return run_agent(folder, path, session, execution)
+            except (PermissionError, ValueError, HTTPError):
+                raise
             except edvabe.FAILURES as error:
                 print("Edvabe run failed", type(error).__name__, flush=True)
                 with state_lock(folder.name):
                     lost.add((folder.name, run_id))
                 return
+        audience = execution.authorize(read(path)["input"])
         account = (
             mcp(
                 exchange(folder, dict(session, audience=audience), run_id),
@@ -255,8 +296,8 @@ def execute(folder, run_id):
             if job["result"] != "RUNNING":
                 return
             files = read(folder / "files.json")
-            history = json.loads(files.get("history/messages.json", "[]"))
-            summary = f"{session['skills']}，历史 {len(history)}。{session['memory']}"
+            turns = int(files.get("history/turn-count", "0"))
+            summary = f"{session['skills']}，历史 {turns}。{session['memory']}"
             if account:
                 summary += " 账号 "
             job["fragments"] = [summary + account[:8]]
@@ -268,9 +309,8 @@ def execute(folder, run_id):
             if read(path)["result"] != "RUNNING":
                 return
             job["fragments"].append(account[8:])
-            history.append({"input": job["input"], "output": summary + account})
-            files["history/messages.json"] = json.dumps(history, ensure_ascii=False)
-            execution.update_files(files, job["input"], summary, account)
+            files["history/turn-count"] = str(turns + 1)
+            execution.update_files(files, job["input"], summary)
             job["probes"] = execution.probes
             write(folder / "files.json", files)
             job["result"] = "COMPLETED"
@@ -287,7 +327,8 @@ def execute(folder, run_id):
                         denied=True, violation=error.operation, probes=execution.probes
                     )
                 else:
-                    job["result"] = "FAILED"
+                    job["probes"] = execution.probes
+                    job["result"] = "CANCELLED" if job.get("cancelling") else "FAILED"
                 write(path, job)
 
 
@@ -336,11 +377,17 @@ class Cloud(BaseHTTPRequestHandler):
             folder.mkdir(exist_ok=True)
             if any(read(p)["result"] == "RUNNING" for p in folder.glob("r_*.json")):
                 return self.reply(409, {})
-            if mode == "edvabe" and (folder / "e2b.json").exists():
+            if mode == "edvabe":
                 try:
-                    edvabe.terminate(read(folder / "e2b.json"))
+                    if (folder / "e2b.json").exists():
+                        edvabe.terminate(read(folder / "e2b.json"))
+                    if (folder / "creating").exists():
+                        existing = edvabe.pending_instance(folder)
+                        if existing:
+                            edvabe.terminate({"id": existing})
                 except edvabe.FAILURES:
                     return self.reply(503, {})
+            (folder / "creating").unlink(missing_ok=True)
             (folder / "terminated").touch()
             for entry in folder.glob("*.json"):
                 entry.unlink()
@@ -367,10 +414,9 @@ class Cloud(BaseHTTPRequestHandler):
                 if spec["audience"] != ",".join(s["audience"] for s in servers):
                     return self.reply(403, {})
             if not session_file.exists():
-                files = data["files"]
-                if "history/messages.json" not in files or any(
-                    not safe_path(key) for key in files
-                ):
+                try:
+                    files = initialize_files(data)
+                except ValueError:
                     return self.reply(422, {})
                 folder.mkdir(exist_ok=True)
                 if resources is not None:
@@ -380,7 +426,13 @@ class Cloud(BaseHTTPRequestHandler):
                         return self.reply(422, {})
                 if mode == "edvabe":
                     try:
-                        binding = edvabe.provision(folder, data)
+                        binding = edvabe.provision(
+                            folder,
+                            files,
+                            spec["session_id"],
+                            spec["execution"]["file_access"],
+                            data["memory"],
+                        )
                     except edvabe.FAILURES as error:
                         print(
                             "Edvabe provision failed", type(error).__name__, flush=True
@@ -389,17 +441,23 @@ class Cloud(BaseHTTPRequestHandler):
                     write(folder / "e2b.json", binding)
                     (folder / "e2b.json").chmod(0o600)
                 write(folder / "instance.json", spec)
-                write(folder / "files.json", files)
+                if mode != "edvabe":
+                    write(folder / "files.json", files)
                 write(folder / "restored", list(files))
                 write(
                     session_file,
                     dict(
                         spec,
-                        skills=data["skills"],
-                        memory=data["memory"],
+                        skills="\n".join(
+                            s["files"]["SKILL.md"] for s in resources["skills"]
+                        )
+                        if mode == "edvabe"
+                        else data["skills"],
+                        memory=data["memory"] if mode == "mock" else "",
                         servers=servers,
                     ),
                 )
+                (folder / "creating").unlink(missing_ok=True)
                 with (ROOT / "created").open("a") as counter:
                     counter.write(box + "\n")
             return self.reply(200, read(folder / "instance.json"))
@@ -407,16 +465,19 @@ class Cloud(BaseHTTPRequestHandler):
             return self.reply(409, {})
         session = read(session_file)
         if tail in ("manifest", "read"):
-            pending = folder / "pending.json"
-            if mode == "edvabe" and pending.exists():
+            if mode == "edvabe":
                 try:
-                    edvabe.save(read(folder / "e2b.json"), read(pending))
+                    binding = read(folder / "e2b.json")
+                    if tail == "manifest" and self.command == "GET":
+                        return self.reply(200, edvabe.collect(binding))
+                    files = edvabe.collect(binding, data)
                 except edvabe.FAILURES:
                     return self.reply(503, {})
-                pending.replace(folder / "files.json")
-            files = read(folder / "files.json")
+            else:
+                files = snapshot_files(read(folder / "files.json"))
             hashes = {
-                k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()
+                k: hashlib.sha256(native_session.file_bytes(k, v)).hexdigest()
+                for k, v in files.items()
             }
             if tail == "manifest" and self.command == "GET":
                 return self.reply(200, hashes)
@@ -441,11 +502,6 @@ class Cloud(BaseHTTPRequestHandler):
             ):
                 return self.reply(409, {})
             if not initialized.exists():
-                if not isinstance(
-                    json.loads(read(folder / "files.json")["history/messages.json"]),
-                    list,
-                ):
-                    return self.reply(422, {})
                 write(
                     initialized,
                     {
@@ -459,6 +515,19 @@ class Cloud(BaseHTTPRequestHandler):
         if not initialized.exists():
             return self.reply(409, {})
         if tail == "ping":
+            if mode == "edvabe" and self.command == "GET":
+                binding = folder / "e2b.json"
+                if (
+                    not binding.exists()
+                    or read(binding).get("session") != session["session_id"]
+                    or read(binding).get("model_binding") != edvabe.MODEL_BINDING
+                ):
+                    return self.reply(409, {"code": "rebuild_required"})
+                try:
+                    if not edvabe.healthy(read(binding)):
+                        return self.reply(409, {"code": "rebuild_required"})
+                except edvabe.FAILURES:
+                    return self.reply(503, {})
             return self.reply(200, read(initialized))
         submit = (
             tail == "sessions/" + session["session_id"] + "/runs"

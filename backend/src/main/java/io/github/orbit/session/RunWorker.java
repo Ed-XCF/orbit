@@ -126,10 +126,9 @@ class RunWorker implements Runnable {
   }
 
   private Map<String, String> restore(SessionService.Session session) throws IOException {
-    var snapshot = storage.read(session.snapshotId(), session.sessionId());
+    var snapshot = storage.read(session.snapshotId(), session.scope());
     if (!session.engine().manifestId().equals(snapshot.engine())
-        || snapshot.result() == Engine.Result.RUNNING
-        || !snapshot.files().containsKey("history/messages.json"))
+        || snapshot.result() == Engine.Result.RUNNING)
       throw new IOException("Incompatible history");
     return snapshot.files();
   }
@@ -138,7 +137,7 @@ class RunWorker implements Runnable {
     String key = runs.checkpointOf(run.runId()).orElse(session.snapshotId());
     if (key == null) return Map.of();
     try {
-      return storage.read(key, session.sessionId()).files();
+      return storage.read(key, session.scope()).files();
     } catch (IOException unreadable) {
       // The live instance can still provide the complete set of files.
       return Map.of();
@@ -153,7 +152,7 @@ class RunWorker implements Runnable {
       long lastEventId,
       List<ExecutionPolicy.Probe> probes)
       throws IOException {
-    var files = engine.files(run.sandboxId(), previous(run, session), output);
+    var files = engine.files(run.sandboxId(), previous(run, session));
     return new Snapshot(
         run.sessionId(),
         run.runId(),
@@ -178,15 +177,17 @@ class RunWorker implements Runnable {
       case PREPARING -> {
         if (!run.dispatched()) {
           var files =
-              session.agentSessionId() != null
+              session.agentSessionId() != null || session.snapshotId() == null
                   ? Map.<String, String>of()
-                  : session.snapshotId() == null
-                      ? Map.of("history/messages.json", "[]")
-                      : restore(session);
+                  : restore(session);
           var setup = transitions.setup(run, files);
           if (setup == null) return;
-          transitions.dispatchIntent(
-              run, engine.prepare(run.sandboxId(), setup), !setup.memory().isEmpty());
+          try {
+            transitions.dispatchIntent(
+                run, engine.prepare(run.sandboxId(), setup), !setup.memory().isEmpty());
+          } catch (Engine.RebuildRequired stale) {
+            transitions.rebuild(run);
+          }
         } else {
           var prior = engine.query(command, run.internalCursor());
           if (prior.isPresent()) transitions.acknowledge(run, prior.get());
@@ -201,12 +202,12 @@ class RunWorker implements Runnable {
         if (status.result() == Engine.Result.RUNNING && runs.due(run.runId())) {
           var checkpoint =
               snapshot(run, session, "", Engine.Result.RUNNING, run.internalCursor(), List.of());
-          transitions.checkpoint(run, storage.save(checkpoint));
+          transitions.checkpoint(run, storage.save(session.scope(), checkpoint));
         }
       }
       case CANCELLING -> transitions.acknowledge(run, engine.cancel(command));
       case SAVING -> {
-        var prior = storage.uploaded(run.runId(), run.sessionId());
+        var prior = storage.uploaded(run.runId(), session.scope());
         final SnapshotStore.Upload upload;
         if (prior.isPresent()) upload = prior.get();
         else {
@@ -214,6 +215,7 @@ class RunWorker implements Runnable {
           String output = report.checkedOutput(run.engineResult(), run.internalCursor());
           upload =
               storage.stage(
+                  session.scope(),
                   snapshot(
                       run,
                       session,

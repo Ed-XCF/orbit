@@ -4,6 +4,8 @@ import io.github.orbit.EngineName;
 import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
+import io.github.orbit.sandbox.ObjectKeys;
+import io.github.orbit.sandbox.PublishedObjects;
 import io.github.orbit.sandbox.SnapshotStore;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -40,7 +42,11 @@ class TopicCatalog {
     requireImage(release.image());
     var resources = registry.bind(skill(release.skills()), release.audience(), release.tools());
     administration.create(
-        topic, release, resources, store(resources), McpGrants.describe(resources, objects));
+        topic,
+        release,
+        resources,
+        access(() -> published.publish(topic, release.version(), resources)),
+        McpGrants.describe(resources, objects));
   }
 
   private static TopicResources.Skill skill(String skills) {
@@ -49,6 +55,7 @@ class TopicCatalog {
   }
 
   private final SnapshotStore objects;
+  private final PublishedObjects published;
   private final TopicAdministration administration;
   private final ExecutionPolicy.Codec policies;
 
@@ -68,7 +75,11 @@ class TopicCatalog {
     requireImage(change.configuration().image());
     io.github.orbit.guardrail.ResourceValidation.check(change.configuration().resources());
     var before = change.revision() == null ? null : read(topic).configuration();
-    administration.save(topic, change, store(change.configuration()), before);
+    administration.save(
+        topic,
+        change,
+        access(() -> objects.saveObject(ObjectKeys.drafts(topic), change.configuration())),
+        before);
   }
 
   void publish(String topic, Publication publication) {
@@ -77,12 +88,18 @@ class TopicCatalog {
     var resources = config.resources();
     io.github.orbit.guardrail.ResourceValidation.check(resources);
     var mcp = McpGrants.describe(resources, objects);
-    administration.publish(topic, publication, config, store(resources), mcp);
+    long version = topics.nextVersion(topic);
+    var key = access(() -> published.publish(topic, version, resources));
+    administration.publish(topic, publication, config, version, key, mcp);
   }
 
-  private String store(Object value) {
+  private interface Operation<T> {
+    T perform() throws IOException;
+  }
+
+  private <T> T access(Operation<T> operation) {
     try {
-      return objects.saveObject(value);
+      return operation.perform();
     } catch (IOException failure) {
       throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);
     }
@@ -153,7 +170,7 @@ class TopicCatalog {
   private Configuration draft(String topic, long revision) {
     var key =
         topics.draft(topic, revision).orElseThrow(() -> new ServiceException(HttpStatus.CONFLICT));
-    return load(key, Configuration.class);
+    return access(() -> objects.load(ObjectKeys.drafts(topic), key, Configuration.class));
   }
 
   Configuration release(String topic, long version) {
@@ -162,7 +179,9 @@ class TopicCatalog {
             .release(topic, version)
             .orElseThrow(() -> new ServiceException(HttpStatus.NOT_FOUND));
     var resources =
-        r.resourcesId() == null ? r.legacy() : load(r.resourcesId(), TopicResources.class);
+        r.resourcesId() == null
+            ? r.legacy()
+            : access(() -> published.resources(topic, version, r.resourcesId()));
     return new Configuration(
         r.name(),
         r.description(),
@@ -172,13 +191,5 @@ class TopicCatalog {
         r.denyOutput(),
         r.maxActive(),
         policies.read(r.executionJson()));
-  }
-
-  private <T> T load(String key, Class<T> type) {
-    try {
-      return objects.load(key, type);
-    } catch (IOException failure) {
-      throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);
-    }
   }
 }

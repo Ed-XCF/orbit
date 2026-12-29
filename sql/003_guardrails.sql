@@ -44,9 +44,4 @@ CREATE TABLE orbit_audit_archive (
  run_id text REFERENCES orbit_run, object_id text NOT NULL, created_at timestamptz NOT NULL
 );
 CREATE INDEX orbit_audit_requests ON orbit_audit_archive(request_id);
-CREATE TABLE orbit_artifact (
- run_id text NOT NULL REFERENCES orbit_run, artifact_id text NOT NULL, path text NOT NULL,
- delivery text NOT NULL CHECK(delivery IN ('AVAILABLE','REDACTED','BLOCKED')),
- PRIMARY KEY(run_id,artifact_id), UNIQUE(run_id,path)
-);
 COMMIT;

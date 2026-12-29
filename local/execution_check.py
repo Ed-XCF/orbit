@@ -1,10 +1,9 @@
 """Exercise execution policies at the admin, admission and sandbox boundaries."""
 
 import json
-import demo
-from support import CLOUD
 
-from support import ADMIN, call, sql, submit, wait_sql
+import demo
+from support import ADMIN, CLOUD, call, sql, submit, wait_sql
 
 
 def execution(root):
@@ -65,7 +64,7 @@ def execution(root):
     ):
         assert not probe("CONNECT", name)["allowed"]
     assert probe("READ", "worktree/order.csv")["allowed"]
-    assert not probe("READ", "worktree/../history/messages.json")["allowed"]
+    assert not probe("READ", "worktree/../history/orbit.json")["allowed"]
     assert not probe("WRITE", "worktree/order.csv")["allowed"]
     print("PASS: execution policy validation, topic hosts and worktree access")
     pause = root / "pause"
@@ -140,7 +139,11 @@ def execution(root):
         first = saved(run("写入文件 worktree/order.csv"))
         before = saved(run("读取文件 worktree/order.csv"))
         assert before["worktree/order.csv"] == first["worktree/order.csv"]
-        assert set(before) == {"worktree/order.csv", "history/messages.json"}
+        assert set(before) == {
+            "worktree/order.csv",
+            "history/orbit.json",
+            "history/turn-count",
+        }
         cfg["resources"]["servers"] = [
             dict(demo.services(CLOUD)["invoice-mcp"], tools=["query", "list"])
         ]

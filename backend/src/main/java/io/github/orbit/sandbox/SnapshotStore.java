@@ -1,25 +1,21 @@
 package io.github.orbit.sandbox;
 
+import com.github.luben.zstd.ZstdInputStream;
+import io.github.orbit.CredentialCheck;
 import io.github.orbit.ExecutionPolicy;
 import io.github.orbit.SandboxPath;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import lombok.RequiredArgsConstructor;
-import lombok.Setter;
-import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -28,14 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 @Profile("runtime")
 @RequiredArgsConstructor
 public class SnapshotStore {
-  @Component
-  @Profile("runtime")
-  @ConfigurationProperties(prefix = "orbit")
-  static class Storage {
-    @Setter Path objectRoot;
-  }
-
-  private final Storage storage;
+  private final ObjectStore storage;
   private final ObjectMapper mapper;
 
   public record Snapshot(
@@ -73,164 +62,196 @@ public class SnapshotStore {
   // Each manifest is complete. Omitting a path records deletion without replaying deltas.
   private record Manifest(Snapshot metadata, Map<String, String> entries) {}
 
-  private record Legacy(
-      String sessionId,
-      String runId,
-      String parent,
-      String instruction,
-      String output,
-      String engine,
-      long version,
-      Engine.Result result,
-      Map<String, String> files) {
-    Snapshot convert() {
-      return new Snapshot(
-          sessionId,
-          runId,
-          parent,
-          instruction,
-          output,
-          engine,
-          version,
-          result,
-          files,
-          0,
-          List.of());
+  private static boolean compressed(String path) {
+    return path.startsWith("history/native/") && path.endsWith(".jsonl.zstd");
+  }
+
+  // Only the HTTP transport uses Base64. Object names hash the original bytes.
+  static byte[] historyBytes(String path, String value) throws IOException {
+    try {
+      return compressed(path)
+          ? Base64.getDecoder().decode(value)
+          : value.getBytes(StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException invalid) {
+      throw new IOException("Invalid native history encoding", invalid);
     }
   }
 
-  static void validateFiles(String engine, Map<String, String> files) throws IOException {
+  private static String utf8(byte[] content) throws IOException {
+    return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(content)).toString();
+  }
+
+  private void validateFiles(String engine, Map<String, String> files) throws IOException {
     if (files == null
         || files.size() > 1000
-        || ("dsh-agent".equals(engine) && !files.containsKey("history/messages.json")))
+        || ("dsh-agent".equals(engine) && !files.containsKey("history/orbit.json")))
       throw new IOException("Incomplete file set");
+    if (files.containsKey("history/orbit.json")) {
+      var state = mapper.readTree(files.get("history/orbit.json"));
+      String id = state.path("sessionId").asString("");
+      if (!state.isObject()
+          || files.containsKey("history/messages.json")
+          || (id.isEmpty()
+              ? !state.isEmpty()
+                  || files.keySet().stream().anyMatch(path -> path.startsWith("history/native/"))
+              : !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+                  || files.keySet().stream()
+                      .noneMatch(
+                          path ->
+                              path.startsWith("history/native/")
+                                  && path.contains("/" + id + "/")
+                                  && (compressed(path) || path.endsWith(".jsonl")))))
+        throw new IOException("Invalid native session binding");
+    }
     long size = 0;
     for (var entry : files.entrySet()) {
-      if (!SandboxPath.valid(entry.getKey()) || entry.getValue() == null)
+      if (!SandboxPath.snapshot(entry.getKey()) || entry.getValue() == null)
         throw new IOException("Invalid file path or content");
-      size += entry.getValue().getBytes(StandardCharsets.UTF_8).length;
+      size += historyBytes(entry.getKey(), entry.getValue()).length;
       if (size > 8388608) throw new IOException("File limit exceeded");
     }
   }
 
-  public String save(Snapshot snapshot) throws IOException {
+  // Check before the first immutable write, including checkpoints and retries.
+  private Snapshot guarded(Snapshot snapshot) throws IOException {
+    var files = snapshot.files();
+    int remaining = 8388608;
+    for (var entry : files.entrySet()) {
+      String content = entry.getValue();
+      if (compressed(entry.getKey())) {
+        try (var input =
+            new ZstdInputStream(new ByteArrayInputStream(historyBytes(entry.getKey(), content)))) {
+          input.setLongMax(23);
+          byte[] decoded = input.readNBytes(remaining + 1);
+          remaining -= decoded.length;
+          if (decoded.length == 0 || remaining < 0 || CredentialCheck.reject(utf8(decoded)))
+            throw new IOException("Unsafe native history");
+        }
+        continue;
+      }
+      if (CredentialCheck.reject(entry.getValue())) throw new IOException("Unsafe history");
+    }
+    if (CredentialCheck.reject(snapshot.instruction())) throw new IOException("Unsafe input");
+    return new Snapshot(
+        snapshot.sessionId(),
+        snapshot.runId(),
+        snapshot.parent(),
+        snapshot.instruction(),
+        CredentialCheck.reject(snapshot.output()) ? CredentialCheck.BLOCKED : snapshot.output(),
+        snapshot.engine(),
+        snapshot.version(),
+        snapshot.result(),
+        Map.copyOf(files),
+        snapshot.lastEventId(),
+        snapshot.probes());
+  }
+
+  public String save(ObjectKeys.Session scope, Snapshot snapshot) throws IOException {
+    if (!scope.sessionId().equals(snapshot.sessionId())) throw new IOException("Wrong session");
     validateFiles(snapshot.engine(), snapshot.files());
+    snapshot = guarded(snapshot);
     var entries = new TreeMap<String, String>();
     for (var file : snapshot.files().entrySet()) {
-      entries.put(file.getKey(), store(file.getValue().getBytes(StandardCharsets.UTF_8)));
+      entries.put(
+          file.getKey(), store(scope.history(), historyBytes(file.getKey(), file.getValue())));
     }
-    return saveObject(new Manifest(snapshot.withFiles(Map.of()), entries));
+    return saveObject(scope.snapshots(), new Manifest(snapshot.withFiles(Map.of()), entries));
   }
 
   public record Upload(String key, Snapshot snapshot) {}
 
   // Publish a receipt only after the immutable object is verified. This is never a
   // restore pointer: only the database transaction can make a snapshot current.
-  public Upload stage(Snapshot snapshot) throws IOException {
+  public Upload stage(ObjectKeys.Session scope, Snapshot snapshot) throws IOException {
     if (snapshot.result() == Engine.Result.RUNNING || snapshot.lastEventId() < 1)
       throw new IOException("Incomplete final snapshot");
-    String key = save(snapshot);
-    putOnce(receipt(snapshot.runId()), key.getBytes(StandardCharsets.US_ASCII));
-    return uploaded(snapshot.runId(), snapshot.sessionId()).orElseThrow();
+    String key = save(scope, snapshot);
+    storage.putOnce(
+        scope.snapshots() + receipt(snapshot.runId()), key.getBytes(StandardCharsets.US_ASCII));
+    return uploaded(snapshot.runId(), scope)
+        .orElseThrow(() -> new IOException("Missing final receipt"));
   }
 
-  public Optional<Upload> uploaded(String runId, String sessionId) throws IOException {
-    Path path = receipt(runId);
-    String key;
-    try {
-      if (Files.isSymbolicLink(path)) throw new IOException("Invalid receipt");
-      key = Files.readString(path);
-    } catch (NoSuchFileException absent) {
-      return Optional.empty();
-    }
-    Snapshot snapshot = read(key, sessionId);
+  public Optional<Upload> uploaded(String runId, ObjectKeys.Session scope) throws IOException {
+    byte[] value = storage.get(scope.snapshots() + receipt(runId));
+    if (value == null) return Optional.empty();
+    String key = new String(value, StandardCharsets.US_ASCII);
+    Snapshot snapshot = read(key, scope);
     if (!runId.equals(snapshot.runId())) throw new IOException("Wrong run in receipt");
     return Optional.of(new Upload(key, snapshot));
   }
 
-  private Path receipt(String runId) throws IOException {
+  private String receipt(String runId) throws IOException {
     if (!runId.matches("r_[a-f0-9]{32}")) throw new IOException("Invalid run");
-    return storage.objectRoot.resolve("final-" + runId);
+    return "final-" + runId;
   }
 
   public String fingerprint(Object value) {
     return digest(mapper.writeValueAsBytes(value));
   }
 
-  public String saveObject(Object value) throws IOException {
-    return store(mapper.writeValueAsBytes(value));
+  public String saveObject(String prefix, Object value) throws IOException {
+    return store(prefix, mapper.writeValueAsBytes(value));
   }
 
-  private String store(byte[] bytes) throws IOException {
+  String store(String prefix, byte[] bytes) throws IOException {
     String key = digest(bytes);
-    var target = storage.objectRoot.resolve(key);
-    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) putOnce(target, bytes);
-    bytes(key);
+    putVerified(prefix + key, bytes);
     return key;
   }
 
-  private void putOnce(Path target, byte[] bytes) throws IOException {
-    Path root = storage.objectRoot;
-    Files.createDirectories(root);
-    Path temporary = Files.createTempFile(root, "upload-", ".tmp");
-    try {
-      Files.write(temporary, bytes, StandardOpenOption.SYNC);
-      try {
-        Files.createLink(target, temporary);
-      } catch (FileAlreadyExistsException existing) {
-        // Another worker may have published the same immutable version. Verify before committing.
-      }
-    } finally {
-      Files.deleteIfExists(temporary);
+  void putVerified(String path, byte[] bytes) throws IOException {
+    var existing = storage.get(path);
+    if (existing == null) {
+      storage.putOnce(path, bytes);
+      existing = required(path);
     }
+    if (!MessageDigest.isEqual(existing, bytes)) throw new IOException("Object mismatch");
   }
 
-  private byte[] bytes(String key) throws IOException {
+  byte[] required(String path) throws IOException {
+    var data = storage.get(path);
+    if (data == null) throw new IOException("Missing object");
+    return data;
+  }
+
+  byte[] optional(String path) throws IOException {
+    return storage.get(path);
+  }
+
+  byte[] bytes(String prefix, String key) throws IOException {
     if (!key.matches("[0-9a-f]{64}")) throw new IOException("Invalid snapshot key");
-    Path path = storage.objectRoot.resolve(key);
-    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-      throw new IOException("Missing object");
-    byte[] bytes = Files.readAllBytes(path);
+    byte[] bytes = required(prefix + key);
     if (!key.equals(digest(bytes))) throw new IOException("Corrupt snapshot");
     return bytes;
   }
 
-  public <T> T load(String key, Class<T> type) throws IOException {
-    return mapper.readValue(bytes(key), type);
+  public <T> T load(String prefix, String key, Class<T> type) throws IOException {
+    return mapper.readValue(bytes(prefix, key), type);
   }
 
-  public Snapshot read(String key, String session) throws IOException {
-    var json = mapper.readTree(bytes(key));
-    Snapshot snapshot;
-    if (json.has("entries")) {
-      // Historical snapshots include sandbox quota samples retired from the engine contract.
-      if (json.path("metadata").path("probes")
-          instanceof tools.jackson.databind.node.ArrayNode probes) {
-        for (int i = probes.size() - 1; i >= 0; i--) {
-          switch (probes.get(i).path("operation").asString("")) {
-            case "CPU", "MEMORY", "PROCESSES", "FILES", "STORAGE" -> probes.remove(i);
-          }
-        }
-      }
-      var manifest = mapper.treeToValue(json, Manifest.class);
-      snapshot = manifest.metadata();
-      if (!session.equals(snapshot.sessionId()) || manifest.entries().size() > 1000)
-        throw new IOException("Invalid manifest");
-      var files = new TreeMap<String, String>();
-      long total = 0;
-      for (var entry : manifest.entries().entrySet()) {
-        byte[] content = bytes(entry.getValue());
-        total += content.length;
-        if (total > 8388608) throw new IOException("Manifest too large");
-        files.put(entry.getKey(), new String(content, StandardCharsets.UTF_8));
-      }
-      snapshot = snapshot.withFiles(Map.copyOf(files));
-    } else {
-      snapshot = mapper.treeToValue(json, Legacy.class).convert();
+  public Snapshot read(String key, ObjectKeys.Session scope) throws IOException {
+    String session = scope.sessionId();
+    var json = mapper.readTree(bytes(scope.snapshots(), key));
+    if (!json.has("entries")) throw new IOException("Missing snapshot manifest");
+    var manifest = mapper.treeToValue(json, Manifest.class);
+    var snapshot = manifest.metadata();
+    if (!session.equals(snapshot.sessionId()) || manifest.entries().size() > 1000)
+      throw new IOException("Invalid manifest");
+    var files = new TreeMap<String, String>();
+    long total = 0;
+    for (var entry : manifest.entries().entrySet()) {
+      String path = entry.getKey();
+      if (!SandboxPath.snapshot(path)) throw new IOException("Invalid snapshot path");
+      byte[] content = bytes(scope.history(), entry.getValue());
+      total += content.length;
+      if (total > 8388608) throw new IOException("Manifest too large");
+      files.put(
+          path, compressed(path) ? Base64.getEncoder().encodeToString(content) : utf8(content));
     }
-    if (!session.equals(snapshot.sessionId())) throw new IOException("Snapshot ownership mismatch");
+    snapshot = snapshot.withFiles(Map.copyOf(files));
     validateFiles(snapshot.engine(), snapshot.files());
-    return snapshot;
+    return guarded(snapshot);
   }
 
   static String digest(byte[] data) {

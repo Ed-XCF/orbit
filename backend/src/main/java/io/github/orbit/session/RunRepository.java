@@ -121,18 +121,6 @@ interface RunRepository extends Repository<Run, String> {
   void admit(String run, String session, String request, String key, String input, long version);
 
   @Modifying
-  @Query(
-      """
-      insert into orbit_artifact(run_id,artifact_id,path,delivery)
-      select :id,artifact_id,path,delivery
-      from jsonb_to_recordset(cast(:metadata as jsonb)) as f(artifact_id text,path text,delivery text)
-      """)
-  void register(String id, String metadata);
-
-  @Query("select artifact_id,path,delivery from orbit_artifact where run_id=:id order by path")
-  List<ArtifactService.Entry> artifacts(String id);
-
-  @Modifying
   @Query("insert into orbit_event(run_id,sequence,kind,content) values(:run,:sequence,:kind,:text)")
   void append(String run, int sequence, Run.Kind kind, String text);
 
@@ -156,6 +144,10 @@ interface RunRepository extends Repository<Run, String> {
       update orbit_run set sandbox_id=:box,status='PREPARING',updated_at=now() where run_id=:id
       """)
   void prepare(String id, String box);
+
+  @Modifying
+  @Query("update orbit_run set sandbox_id=null,status='QUEUED',updated_at=now() where run_id=:id")
+  void requeue(String id);
 
   @Modifying
   @Query("update orbit_run set dispatched=true,updated_at=now() where run_id=:id")

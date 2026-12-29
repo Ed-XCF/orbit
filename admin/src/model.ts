@@ -7,7 +7,7 @@ export type Server = {
   helper: string
 }
 export type Helper = { id: string; name: string; filename: string; content: string }
-export type Resources = { skills: Skill[]; servers: Server[]; helpers: Helper[] }
+export type Resources = { templates?: Record<string, string>; skills: Skill[]; servers: Server[]; helpers: Helper[] }
 export type Registry = { revision: number; resources: Resources }
 export type Execution = {
   network_hosts: readonly string[]
@@ -98,6 +98,7 @@ export function changes(current: Config | null, draft: Config) {
     if (programChanged || !same(current?.resources[kind] ?? [], draft.resources[kind]))
       groups.push(kinds[kind])
   }
+  if (!same(current?.resources.templates ?? {}, draft.resources.templates ?? {})) groups.push("初始文件")
   if (!current || current.image !== draft.image || current.max_active !== draft.max_active)
     groups.push("运行设置")
   if (!current || current.deny_input !== draft.deny_input || current.deny_output !== draft.deny_output)
@@ -129,8 +130,11 @@ export function resourceErrors(resources: Resources) {
     ...resources.skills.flatMap((s) => Object.values(s.files)),
     ...resources.helpers.map((h) => h.content),
   ]
-  if (bytes.some((text) => text.length > 1048576) || new Blob(bytes).size > 8388608)
-    return "单个文件限 1048576 个字符，主题资源总计不超过 8 MiB。"
+  const templates = Object.values(resources.templates ?? {})
+  if (templates.length > 256) return "初始文件最多 256 个。"
+  const initialSize = templates.reduce((size, value) => size + atob(value).length, 0)
+  if (bytes.some((text) => text.length > 1048576) || new Blob(bytes).size + initialSize > 8388608)
+    return "单个文本资源限 1048576 个字符，主题资源总计不超过 8 MiB。"
   return null
 }
 

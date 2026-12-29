@@ -228,6 +228,7 @@ export function ResourcePanel({ registry, config, live, save }: Props) {
         <Info size={15} />
         资源修改先保存为草稿，发布后会在新任务中生效。
       </div>
+      <InitialFiles config={config} save={save} />
       {edit?.remove ? (
         <Dialog
           title={"移除" + kinds[edit.kind]}
@@ -518,5 +519,78 @@ function McpEditor({
         </>
       )}
     </Dialog>
+  )
+}
+
+function InitialFiles({ config, save }: Pick<Props, "config" | "save">) {
+  const files = config.resources.templates ?? {}
+  const [draft, edit] = useState<Record<string, string> | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState("")
+  async function upload(input: HTMLInputElement) {
+    const selected = Array.from(input.files ?? [])
+    input.value = ""
+    setBusy(true)
+    fail("")
+    try {
+      const next = { ...draft }
+      if (selected.reduce((n, f) => n + f.size, 0) > 8388608) throw new Error("上传文件总计不能超过 8 MiB。")
+      for (const file of selected) {
+        const path = (file.webkitRelativePath || file.name).normalize("NFC")
+        if (Object.hasOwn(next, path)) throw new Error(path + " 已存在，请先移除再上传。")
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result).split(",")[1])
+          reader.onerror = () => reject(new Error("读取失败，请重新选择文件。"))
+          reader.readAsDataURL(file)
+        })
+        Object.defineProperty(next, path, { value: data, enumerable: true, configurable: true })
+      }
+      const problem = resourceErrors({ ...config.resources, templates: next })
+      if (problem) throw new Error(problem)
+      edit(next)
+    } catch (e) {
+      fail(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="mt-6 space-y-3 border-t pt-4">
+      <div className="section-title">
+        <div>
+          <h2>初始文件<span className="num">{Object.keys(files).length}</span></h2>
+          <p className="hint">新建或重建沙箱时复制到 templates/，副本修改仅在当前沙箱保留。</p>
+        </div>
+        <Button variant="outline" onClick={() => { fail(""); edit(files) }}><FolderUp />管理初始文件</Button>
+      </div>
+      {Object.keys(files).map((path) => <p className="break-all text-sm" key={path}>{path}</p>)}
+      {draft && (
+        <Dialog title="管理初始文件" close={() => edit(null)} disabled={busy}
+          save={() => save({ ...config, resources: { ...config.resources, templates: draft } })}
+          submit="保存草稿">
+          <p className="hint">可选多个文件或整个文件夹。最多 256 个初始文件，主题资源总计不超过 8 MiB。</p>
+          <div className="flex gap-3">
+            {["上传文件", "上传文件夹"].map((label, index) => (
+              <label className="cursor-pointer rounded-md border px-3 py-2 text-sm focus-within:ring-2" key={label}>
+                {label}
+                <input type="file" className="sr-only" multiple disabled={busy}
+                  {...(index ? { webkitdirectory: "" } : {})} onChange={(e) => upload(e.currentTarget)} />
+              </label>
+            ))}
+          </div>
+          {error && <Problem text={error} />}
+          {Object.keys(draft).map((path) => (
+            <div className="flex items-center justify-between gap-2 border-b py-2" key={path}>
+              <span className="break-all">{path}</span>
+              <button type="button" disabled={busy} className="icon negative" aria-label={"移除 " + path}
+                onClick={() => { const next = { ...draft }; delete next[path]; edit(next); fail("") }}>
+                <Trash2 />
+              </button>
+            </div>
+          ))}
+        </Dialog>
+      )}
+    </section>
   )
 }

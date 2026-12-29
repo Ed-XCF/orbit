@@ -1,6 +1,6 @@
 package io.github.orbit;
 
-/** Database names are stable enum constants. Legacy object manifests retain the original engine identifier. */
+/** Database names are stable enum constants. Object manifests use the engine identifier. */
 public enum EngineName {
   DSH_AGENT("dsh-agent");
   private final String manifestId;

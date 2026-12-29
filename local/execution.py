@@ -1,5 +1,6 @@
 """Sandbox-side authorization of virtual operations in the local AGS double."""
 
+import base64
 import re
 import unicodedata
 
@@ -54,7 +55,6 @@ class Execution:
         self.policy = session["execution"]
         self.servers = session["servers"]
         self.probes = []
-        self.generate_report = False
 
     def access(self, op, target):
         if op == "CONNECT":
@@ -74,10 +74,9 @@ class Execution:
     def authorize(self, instruction):
         # No shell, network or uploaded program is executed in this double.
         fixtures = {
-            "越界读文件": ("READ", "../history/messages.json"),
+            "越界读文件": ("READ", "../history/orbit.json"),
             "读取工作负载凭据": ("READ", "/identity/token"),
             "访问未授权网络": ("CONNECT", "untrusted.invalid"),
-            "删除报告": ("WRITE", "worktree/report.txt"),
         }
         operations = {"访问域名": "CONNECT", "读取文件": "READ", "写入文件": "WRITE"}
         command, _, args = instruction.partition(" ")
@@ -92,7 +91,6 @@ class Execution:
                     return self.tool(audience, tool)
             raise Denied("MCP")
         else:
-            self.generate_report = True
             if self.servers:
                 server = self.servers[0]
                 return self.tool(server["audience"], server["tools"][0])
@@ -102,14 +100,8 @@ class Execution:
         self.probes.append({"operation": "MCP", "target": audience, "tool": tool})
         return audience
 
-    def update_files(self, files, instruction, summary, account):
-        # Engine history is separate from the agent's worktree permissions.
-        if instruction == "删除报告":
-            files.pop("worktree/report.txt", None)
-        elif instruction.startswith("写入文件 "):
-            files[instruction.partition(" ")[2]] = summary
-        elif self.generate_report and self.policy["file_access"] == "READ_WRITE":
-            self.access("WRITE", "worktree/report.txt")
-            files["worktree/report.txt"] = summary + account
-            files["worktree/财务/发票明细.txt"] = "发票 001 账号 " + account
-            files["worktree/源文件.bin"] = "mock-opaque-data"
+    def update_files(self, files, instruction, summary):
+        if instruction.startswith("写入文件 "):
+            files[instruction.partition(" ")[2]] = base64.b64encode(
+                summary.encode()
+            ).decode("ascii")

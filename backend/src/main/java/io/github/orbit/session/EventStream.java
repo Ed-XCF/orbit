@@ -22,7 +22,11 @@ class EventStream {
   private final Optional<SnapshotStore> store;
 
   @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
-  record Archive(String runId, List<Event> events) {}
+  record Archive(String runId, List<Event> events) {
+    String range() {
+      return events.getFirst().sequence() + "-" + events.getLast().sequence() + "/";
+    }
+  }
 
   private List<Event> history(String id, long cursor) {
     var online = runs.events(id, cursor);
@@ -30,8 +34,17 @@ class EventStream {
     var run = sessions.find(id, false);
     if (run.archiveId() == null) return online;
     try {
-      var archive = store.orElseThrow().load(run.archiveId(), Archive.class);
-      if (!id.equals(archive.runId())) throw new IOException("Archive mismatch");
+      String base = sessions.session(run.sessionId(), false).scope().events(id);
+      String key = run.archiveId();
+      if (!key.startsWith(base)
+          || !key.substring(base.length()).matches("[0-9]+-[0-9]+/[a-f0-9]{64}"))
+        throw new IOException("Invalid archive");
+      int split = key.lastIndexOf('/') + 1;
+      var archive =
+          store.orElseThrow().load(key.substring(0, split), key.substring(split), Archive.class);
+      if (!id.equals(archive.runId())
+          || archive.events().isEmpty()
+          || !key.startsWith(base + archive.range())) throw new IOException("Archive mismatch");
       return archive.events().stream().filter(e -> e.sequence() > cursor).toList();
     } catch (IOException e) {
       throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);

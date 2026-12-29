@@ -4,36 +4,37 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class SnapshotStoreTests {
-  @TempDir Path root;
+  final ObjectKeys.Session scope = new ObjectKeys.Session("kefu", "alice", "s_one");
+  MemoryObjects objects;
   SnapshotStore store;
 
   @BeforeEach
   void setUp() {
-    var config = new SnapshotStore.Storage();
-    config.setObjectRoot(root);
-    store = new SnapshotStore(config, new JsonMapper());
+    objects = new MemoryObjects();
+    store = new SnapshotStore(objects, new JsonMapper());
   }
 
   SnapshotStore.Snapshot snapshot(String parent, Map<String, String> files) {
+    return snapshot(parent, files, "结果");
+  }
+
+  SnapshotStore.Snapshot snapshot(String parent, Map<String, String> files, String output) {
     return new SnapshotStore.Snapshot(
         "s_one",
         "r_" + UUID.randomUUID().toString().replace("-", ""),
         parent,
         "指令",
-        "结果",
+        output,
         "dsh-agent",
         1,
         Engine.Result.COMPLETED,
@@ -43,72 +44,169 @@ class SnapshotStoreTests {
   }
 
   @Test
-  void restoresPriorSnapshotsWithoutQuotaSamples() throws Exception {
-    var metadata = new JsonMapper().valueToTree(snapshot(null, Map.of()));
-    ((tools.jackson.databind.node.ObjectNode) metadata)
-        .putArray("probes")
-        .addObject()
-        .put("operation", "CPU")
-        .put("amount", 1);
+  void credentialsNeverReachImmutableHistoryOrReceipts() throws Exception {
+    var files = Map.of("history/orbit.json", "{}");
+    var original = snapshot(null, files, "Bearer sensitive-value");
+    var saved = store.stage(scope, original).snapshot();
+    assertThat(saved.output()).isEqualTo(io.github.orbit.CredentialCheck.BLOCKED);
+    assertThat(new io.github.orbit.guardrail.Guardrails().reject(saved.output())).isTrue();
+    assertThat(store.uploaded(original.runId(), scope).orElseThrow().snapshot()).isEqualTo(saved);
+    assertThat(objects.data.values())
+        .allMatch(bytes -> !new String(bytes).contains("sensitive-value"));
+  }
+
+  @Test
+  void unsafeExtraHistoryFailsBeforeAnyObjectWrite() {
+    var files = Map.of("history/orbit.json", "{}", "history/state.txt", "token=private-value");
+    assertThatThrownBy(() -> store.save(scope, snapshot(null, files)))
+        .isInstanceOf(IOException.class);
+    assertThat(objects.data).isEmpty();
+  }
+
+  @Test
+  void nativeHistoryPreservesCompressedBytesAndChecksDecodedCredentials() throws Exception {
+    var id = UUID.randomUUID().toString();
+    var state = "{\"sessionId\":\"" + id + "\"}";
+    var path = "history/native/project/" + id + "/0.jsonl.zstd";
+    var encoder = java.util.Base64.getEncoder();
+    var raw = com.github.luben.zstd.Zstd.compress("{\"text\":\"你好\"}\n".getBytes());
+    var files = Map.of("history/orbit.json", state, path, encoder.encodeToString(raw));
+    var key = store.save(scope, snapshot(null, files));
+    assertThat(objects.get(scope.history() + SnapshotStore.digest(raw))).containsExactly(raw);
+    assertThat(store.read(key, scope).files()).isEqualTo(files);
+    var secret = com.github.luben.zstd.Zstd.compress("Bearer private-data".getBytes());
+    var unsafe = Map.of("history/orbit.json", state, path, encoder.encodeToString(secret));
+    assertThatThrownBy(() -> store.save(scope, snapshot(null, unsafe)))
+        .isInstanceOf(IOException.class);
+    assertThat(objects.get(scope.history() + SnapshotStore.digest(secret))).isNull();
+    assertThatThrownBy(() -> store.save(scope, snapshot(null, Map.of("history/orbit.json", state))))
+        .isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void sessionObjectsFollowTheDocumentedTree() throws Exception {
+    var upload = store.stage(scope, snapshot(null, Map.of("history/orbit.json", "{}")));
+    String base = "topics/kefu/users/alice/sessions/s_one/";
+    assertThat(objects.data.keySet()).allMatch(key -> key.startsWith(base));
+    for (String folder : List.of("history", "snapshots"))
+      assertThat(objects.data.keySet()).anyMatch(key -> key.startsWith(base + folder + "/"));
+    assertThat(upload.snapshot().files()).containsOnlyKeys("history/orbit.json");
+  }
+
+  @Test
+  void templateBytesArePublishedByVersion() throws Exception {
+    var mapper = new JsonMapper();
+    var resources =
+        mapper.readValue(
+            """
+            {"skills":[],"servers":[],"helpers":[],"templates":{"财务/a.xlsx":"AP8="}}
+            """,
+            io.github.orbit.TopicResources.class);
+    var published = new PublishedObjects(store, mapper);
+    var key = published.publish("kefu", 3, resources);
+    assertThat(
+            objects.get(
+                "topics/kefu/resources/3/templates/" + SnapshotStore.digest(new byte[] {0, -1})))
+        .containsExactly(0, -1);
+    assertThat(published.resources("kefu", 3, key)).isEqualTo(resources);
+  }
+
+  @Test
+  void releaseIsCompleteOnlyWithBothVerifiedParts() throws Exception {
+    var resources = new io.github.orbit.TopicResources(List.of(), List.of(), List.of());
+    var published = new PublishedObjects(store, new JsonMapper());
+    var key = published.publish("kefu", 3, resources);
+    assertThat(published.resources("kefu", 3, key)).isEqualTo(resources);
+    assertThat(objects.data.keySet())
+        .containsExactlyInAnyOrder(
+            "topics/kefu/resources/3/skills/" + key, "topics/kefu/resources/3/mcp/" + key);
+    objects.data.remove("topics/kefu/resources/3/skills/" + key);
+    assertThatThrownBy(() -> published.resources("kefu", 3, key)).isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void firstReceiptWinsAndMissingReceiptsAreNotFailures() throws Exception {
+    var first = snapshot(null, Map.of("history/orbit.json", "{}"));
+    assertThat(store.uploaded(first.runId(), scope)).isEmpty();
+    var committed = store.stage(scope, first);
+    assertThat(
+            store.stage(
+                scope, first.withFiles(Map.of("history/orbit.json", "{}", "history/status", "1"))))
+        .isEqualTo(committed);
+    var other = new ObjectKeys.Session("kefu", "../alice", "s_one");
+    assertThat(other.snapshots())
+        .isEqualTo("topics/kefu/users/~Li4vYWxpY2U/sessions/s_one/snapshots/");
+    assertThat(store.uploaded(first.runId(), other)).isEmpty();
+    assertThatThrownBy(() -> store.read(committed.key(), other)).isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void rejectsNonNativeSnapshots() throws Exception {
+    var files = Map.of("history/messages.json", "[]");
+    assertThatThrownBy(() -> store.save(scope, snapshot(null, files)))
+        .isInstanceOf(IOException.class);
     var key =
         store.saveObject(
+            scope.snapshots(),
             Map.of(
-                "metadata",
-                metadata,
+                "metadata", snapshot(null, Map.of()),
                 "entries",
-                Map.of("history/messages.json", store.saveObject(List.of()))));
-    assertThat(store.read(key, "s_one").probes()).isEmpty();
+                    Map.of("history/messages.json", store.saveObject(scope.history(), List.of()))));
+    assertThatThrownBy(() -> store.read(key, scope)).isInstanceOf(IOException.class);
   }
 
   @ParameterizedTest
   @ValueSource(
       strings = {
-        "worktree/../history/key",
-        "worktree/./a.txt",
-        "worktree//b",
-        "/worktree/root",
-        "worktree/a\\b",
+        "worktree/templates/artifacts/a",
+        "worktree/temp.txt",
+        "artifacts/report.txt",
+        "history/../history/key",
+        "history/./a.txt",
+        "history//b",
+        "/history/root",
+        "history/a\\b",
         "memory/other.txt",
-        "worktree/secret\n.txt",
-        "worktree/%2e%2e/private"
+        "history/secret\n.txt",
+        "history/%2e%2e/private"
       })
   void unsafePathCannotEnterRecoveryPoint(String path) {
-    var invalid = snapshot(null, Map.of("history/messages.json", "[]", path, "untrusted"));
-    assertThatThrownBy(() -> store.stage(invalid)).isInstanceOf(IOException.class);
+    var invalid = snapshot(null, Map.of("history/orbit.json", "{}", path, "YQ=="));
+    assertThatThrownBy(() -> store.stage(scope, invalid)).isInstanceOf(IOException.class);
   }
 
   @Test
   void filesAreVersionedIndependentlyAndCorruptionStopsRestore() throws Exception {
     var original =
         store.stage(
+            scope,
             snapshot(
                 null,
-                Map.of("history/messages.json", "[]", "worktree/财务/报告.txt", "file-content-only")));
+                Map.of(
+                    "history/orbit.json", "{}", "history/引擎/context.json", "file-content-only")));
     var newer =
         store.stage(
+            scope,
             snapshot(
                 original.key(),
-                Map.of("history/messages.json", "[1]", "worktree/财务/报告.txt", "file-content-only")));
-    var deleted = store.stage(snapshot(newer.key(), Map.of("history/messages.json", "[2]")));
-    assertThat(store.read(deleted.key(), "s_one").files()).doesNotContainKey("worktree/财务/报告.txt");
-    assertThat(Files.readString(root.resolve(newer.key()))).doesNotContain("file-content-only");
-    try (var paths = Files.list(root)) {
-      var versions =
-          paths
-              .filter(
-                  p -> {
-                    try {
-                      return Files.readString(p).equals("file-content-only");
-                    } catch (IOException ex) {
-                      throw new java.io.UncheckedIOException(ex);
-                    }
-                  })
-              .toList();
-      assertThat(versions).hasSize(1);
-      Files.writeString(versions.getFirst(), "oops");
-    }
-    assertThatThrownBy(() -> store.read(original.key(), "s_one")).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> store.read(newer.key(), "s_one")).isInstanceOf(IOException.class);
-    assertThat(store.read(deleted.key(), "s_one").files()).hasSize(1);
+                Map.of(
+                    "history/orbit.json",
+                    "{}",
+                    "history/status",
+                    "1",
+                    "history/引擎/context.json",
+                    "file-content-only")));
+    var deleted = store.stage(scope, snapshot(newer.key(), Map.of("history/orbit.json", "{}")));
+    assertThat(store.read(deleted.key(), scope).files())
+        .doesNotContainKey("history/引擎/context.json");
+    assertThat(new String(objects.get(scope.snapshots() + newer.key())))
+        .doesNotContain("file-content-only");
+    var content = "file-content-only".getBytes();
+    var key = scope.history() + SnapshotStore.digest(content);
+    assertThat(objects.get(key)).isEqualTo(content);
+    objects.data.put(key, "oops".getBytes());
+    assertThatThrownBy(() -> store.read(original.key(), scope)).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> store.read(newer.key(), scope)).isInstanceOf(IOException.class);
+    assertThat(store.read(deleted.key(), scope).files()).hasSize(1);
   }
 }

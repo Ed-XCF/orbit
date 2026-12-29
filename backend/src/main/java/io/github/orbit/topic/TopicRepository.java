@@ -1,6 +1,7 @@
 package io.github.orbit.topic;
 
 import io.github.orbit.EngineName;
+import io.github.orbit.sandbox.PublishedObjects;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.annotation.Id;
@@ -154,6 +155,10 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
         and version<=:version order by version
       """)
   List<String> memory(String topic, String user, long version);
+
+  default PublishedObjects.Memory publishedMemory(String topic, String user, long version) {
+    return new PublishedObjects.Memory(topic, user, version, memory(topic, user, version));
+  }
 
   @Query(
       "select image,skills,audience,resources_id,mcp_grants,execution_json from"

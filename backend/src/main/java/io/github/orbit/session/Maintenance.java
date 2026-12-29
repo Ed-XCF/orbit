@@ -24,6 +24,7 @@ class Maintenance {
   private final Engine engine;
   private final RunRepository runs;
   private final SnapshotStore storage;
+  private final SessionService sessions;
   private final Changes changes;
 
   private final SessionSettings settings;
@@ -57,7 +58,9 @@ class Maintenance {
         if (events.isEmpty()
             || events.getLast().kind() == Run.Kind.RUN_STARTED
             || events.getLast().kind() == Run.Kind.MESSAGE_DELTA) continue;
-        var key = storage.saveObject(new EventStream.Archive(id, events));
+        var archive = new EventStream.Archive(id, events);
+        var prefix = sessions.session(run.sessionId(), false).scope().events(id) + archive.range();
+        var key = prefix + storage.saveObject(prefix, archive);
         changes.publish(run, key);
       } catch (IOException | DataAccessException | tools.jackson.core.JacksonException failure) {
         log.warn(

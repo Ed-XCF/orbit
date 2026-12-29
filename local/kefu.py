@@ -3,17 +3,42 @@
 import json
 import re
 import secrets
+import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-import support
 import demo
+import support
 from kefu_mcp import AUDIENCE, CUSTOMER, SERVICE
 
 BASE = "http://127.0.0.1:18081"
+
+
+def forward_events(stream, resume, output):
+    """Orbit ends each SSE subscription after 20 s, even during a cold start."""
+    deadline = time.monotonic() + 300
+    cursor = "0"
+    while True:
+        with stream:
+            terminal = False
+            for line in stream:
+                if line.startswith(b"id: "):
+                    cursor = line[4:].strip().decode("ascii")
+                if line.startswith(b"event: "):
+                    terminal = line.strip() in (
+                        b"event: run.completed",
+                        b"event: run.failed",
+                        b"event: run.cancelled",
+                    )
+                output.write(line)
+                if terminal and not line.strip():
+                    return
+        if time.monotonic() >= deadline:
+            return
+        stream = resume(cursor)
 
 
 def configure(orbit, token):
@@ -113,7 +138,7 @@ class Customer(BaseHTTPRequestHandler):
             data = json.dumps(body).encode() if body is not None else None
             return urlopen(
                 Request(self.server.orbit + path, data, {**headers, **extra}),
-                timeout=26,
+                timeout=30,
             )
 
         try:
@@ -145,14 +170,21 @@ class Customer(BaseHTTPRequestHandler):
             return self.send_error(400)
         except OSError:
             return self.send_error(502)
-        with stream:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Session-Id", sid)
-            self.end_headers()
-            for line in stream:
-                self.wfile.write(line)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Session-Id", sid)
+        self.end_headers()
+        try:
+            forward_events(
+                stream,
+                lambda cursor: orbit(
+                    f"/runs/{run}/events/stream", **{"Last-Event-ID": cursor}
+                ),
+                self.wfile,
+            )
+        except OSError:
+            return
 
 
 def serve(orbit):
