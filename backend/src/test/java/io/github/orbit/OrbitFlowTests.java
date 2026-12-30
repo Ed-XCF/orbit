@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.when;
 
 import io.github.orbit.sandbox.MemoryObjects;
+import io.github.orbit.sandbox.ObjectKeys;
 import io.github.orbit.sandbox.ObjectStore;
 import io.github.orbit.sandbox.SandboxCloud;
 import io.github.orbit.topic.TopicAccess;
@@ -294,6 +295,61 @@ class OrbitFlowTests {
     assertThat(call("/sessions/" + id + "/messages", null, "someone").statusCode()).isEqualTo(404);
     assertThat(call("/sessions/" + id + "/tasks", null, owner).body()).contains("\"tasks\":[]");
     org.mockito.Mockito.verifyNoInteractions(cloud);
+  }
+
+  @Test
+  void outputModesAreVersionedAndEnforcementOverridesStreaming(
+      @Autowired JdbcClient db, @Autowired TopicAccess topics) throws Exception {
+    String topic = "/admin/topics/review";
+    String draft =
+        """
+        {"configuration":{"name":"review","description":"","image":"finance-v1","max_active":1,
+         "resources":{"skills":[],"servers":[],"helpers":[]},"deny_input":"","deny_output":"word",
+         "relevance":{"scope":"billing","clarify_min":0.3,"allow_min":0.8},"output_mode":"audit"}}
+        """;
+    assertThat(call(topic + "/draft", draft, owner).statusCode()).isEqualTo(200);
+    assertThat(
+            json.readTree(call(topic, null, owner).body())
+                .at("/configuration/output_mode")
+                .asString())
+        .isEqualTo("audit");
+    assertThat(call(topic + "/publish", "{\"revision\":1,\"enabled\":true}", owner).statusCode())
+        .isEqualTo(200);
+    assertThat(
+            json.readTree(call(topic + "/releases/1", null, owner).body())
+                .path("output_mode")
+                .asString())
+        .isEqualTo("audit");
+    assertThat(
+            json.readTree(call("/admin/topics/finance/releases/1", null, owner).body())
+                .path("output_mode")
+                .asString())
+        .isEqualTo("enforce");
+    when(cloud.create(anyString(), eq("finance-v1"), anyMap()))
+        .thenReturn(new SandboxCloud.Instance("review-instance", SandboxCloud.State.RUNNING));
+    String session =
+        json.readTree(call("/sessions", "{\"topic_id\":\"review\"}", owner).body())
+            .get("session_id")
+            .asString();
+    assertThat(call("/sessions/" + session + "/connections", "{}", owner).statusCode())
+        .isEqualTo(202);
+    String prefix = new ObjectKeys.Session("review", owner, session).generations() + "1/bootstrap/";
+    String key = storage.keys(prefix, null, 1).getFirst();
+    assertThat(json.readTree(storage.get(key)).at("/policy/output_mode").asString())
+        .isEqualTo("audit");
+    var manifest = json.readTree(storage.get(key)).path("manifest");
+    assertThat(manifest.path("skills_sha256").asString())
+        .isEqualTo("4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945");
+    assertThat(manifest.path("template_kind").asString()).isEqualTo("empty");
+    db.sql("update orbit_topic set block_output=true where topic_id='review'").update();
+    assertThat(topics.require("review", false).outputMode())
+        .isEqualTo(TopicAccess.OutputMode.ENFORCE);
+    assertThat(json.readTree(storage.get(key)).at("/policy/output_mode").asString())
+        .isEqualTo("audit");
+    assertThat(
+            call("/admin/topics/unknown-mode/draft", draft.replace("audit", "other"), owner)
+                .statusCode())
+        .isEqualTo(422);
   }
 
   @Test

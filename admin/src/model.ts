@@ -37,6 +37,7 @@ export type Config = {
   max_active: number
   deny_input: string
   deny_output: string
+  output_mode?: "enforce" | "audit" | "off"
 }
 export type Topic = {
   topic_id: string
@@ -83,6 +84,10 @@ export const split = (text: string) => [
 ]
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
+export function outputMode(config?: Config | null) {
+  return config?.output_mode ?? "enforce"
+}
+
 export function newConfiguration(name: string, description: string, image: string): Config {
   return {
     name,
@@ -92,6 +97,7 @@ export function newConfiguration(name: string, description: string, image: strin
     max_active: 32,
     deny_input: "",
     deny_output: "",
+    output_mode: outputMode(),
     resources: { skills: [], servers: [], helpers: [] },
   }
 }
@@ -121,7 +127,8 @@ export function changes(current: Config | null, draft: Config) {
   if ((current?.deny_input ?? "") !== draft.deny_input) groups.push("输入护栏")
   if (!same(current?.relevance ?? null, draft.relevance ?? null)) groups.push("提问相关性")
   if (!same(current?.execution ?? null, draft.execution)) groups.push("执行护栏")
-  if ((current?.deny_output ?? "") !== draft.deny_output) groups.push("输出护栏")
+  if ((current?.deny_output ?? "") !== draft.deny_output || outputMode(current) !== outputMode(draft))
+    groups.push("输出护栏")
   return groups
 }
 

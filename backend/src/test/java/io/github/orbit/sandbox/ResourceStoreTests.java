@@ -46,6 +46,9 @@ class ResourceStoreTests {
     var published = new PublishedObjects(store, new JsonMapper());
     var key = published.publish("finance", 3, resources);
     assertThat(published.resources("finance", 3, key)).isEqualTo(resources);
+    var manifest = published.manifest("finance", 3, key);
+    assertThat(manifest.templateKind()).isEqualTo("git");
+    assertThat(manifest.templateSha256()).isEqualTo(store.fingerprint(git));
     assertThat(objects.data.keySet()).filteredOn(p -> p.contains("/templates/")).hasSize(1);
   }
 
@@ -65,6 +68,13 @@ class ResourceStoreTests {
                 "topics/kefu/resources/3/templates/" + ResourceStore.digest(new byte[] {0, -1})))
         .containsExactly(0, -1);
     assertThat(published.resources("kefu", 3, key)).isEqualTo(resources);
+    var index = "topics/kefu/resources/3/templates/index-" + key;
+    var manifest = published.manifest("kefu", 3, key);
+    assertThat(manifest.templateKind()).isEqualTo("index");
+    assertThat(manifest.templateSha256()).isEqualTo(ResourceStore.digest(objects.get(index)));
+    assertThat(manifest.skillsSha256()).isEqualTo(store.fingerprint(resources.skills()));
+    objects.data.remove(index);
+    assertThatThrownBy(() -> published.manifest("kefu", 3, key)).isInstanceOf(IOException.class);
   }
 
   @Test
@@ -73,6 +83,7 @@ class ResourceStoreTests {
     var published = new PublishedObjects(store, new JsonMapper());
     var key = published.publish("kefu", 3, resources);
     assertThat(published.resources("kefu", 3, key)).isEqualTo(resources);
+    assertThat(published.manifest("kefu", 3, key).templateKind()).isEqualTo("empty");
     assertThat(objects.data.keySet())
         .containsExactlyInAnyOrder(
             "topics/kefu/resources/3/skills/" + key, "topics/kefu/resources/3/mcp/" + key);

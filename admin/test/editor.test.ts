@@ -172,3 +172,13 @@ test("初始文件可以超过 8 MiB", () => {
   resources.templates = { "large.xlsx": Buffer.alloc(9 * 1024 * 1024).toString("base64") }
   assert.equal(resourceErrors(resources), null)
 })
+
+test("输出模式默认强制审核，旧配置不产生差异，单独切换模式计入发布范围", () => {
+  const current = newConfiguration("财务", "", "example")
+  assert.equal(current.output_mode, "enforce")
+  const previous = { ...current, output_mode: undefined }
+  assert.deepEqual(changes(previous, current), [])
+  for (const output_mode of ["audit", "off"] as const) {
+    assert.deepEqual(changes(previous, { ...current, output_mode }), ["输出护栏"])
+  }
+})

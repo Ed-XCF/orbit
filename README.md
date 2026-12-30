@@ -30,9 +30,11 @@ cd backend
 
 ## 部署与升级
 
-**Orbit HTTP 接口免调用方认证。** 必须先通过网络策略隔离业务、管理和内部接口。只允许可信业务服务提供 `X-User-Id`，限制沙箱对 ready 和 redeem 的访问，限制身份服务对 verify 的访问。前端用户不得直接访问 Orbit。用户标识与实例 ID 本身不能证明调用方身份。
+已运行到 016 的环境在升级前执行 `sql/017_output_mode.sql`，旧版本默认采用强制审核。先部署生成资源清单的控制面，再为新实例启用插件镜像。已运行实例保留原有快照。
 
-1. 在空的专用 schema 上按编号顺序各执行一次 `sql/001` 至 `016` 的 SQL 文件。应用不会自动创建业务表。已有 012 的环境先停旧服务，确认旧实例已释放，备份数据库与对象存储，再顺序执行 013–016。请先在副本验证，旧执行表只作保留。升级不转换旧快照、Run、事件和审计记录，涉及存量历史的生产切换须先完成 D08 迁移决策。
+**Orbit HTTP 接口免调用方认证。** 必须先通过网络策略隔离业务、管理和内部接口。只允许可信业务服务提供 `X-User-Id`，限制沙箱对 ready 和 redeem 的访问，仅允许受信任的身份服务与沙箱换票插件访问 verify。前端用户不得直接访问 Orbit。用户标识与实例 ID 本身不能证明调用方身份。
+
+1. 在空的专用 schema 上按编号顺序各执行一次 `sql/001` 至 `017` 的 SQL 文件。应用不会自动创建业务表。已有 012 的环境先停旧服务，确认旧实例已释放，备份数据库与对象存储，再顺序执行 013–017。请先在副本验证，旧执行表只作保留。升级不转换旧快照、Run、事件和审计记录，涉及存量历史的生产切换须先完成 D08 迁移决策。
 2. 设置数据库三个环境变量及 `ORBIT_S3_ENDPOINT`、`ORBIT_S3_REGION`、`ORBIT_S3_BUCKET`、`ORBIT_S3_ACCESS_KEY`、`ORBIT_S3_SECRET_KEY`。按需设置 `ORBIT_S3_PATH_STYLE=true`。需要支持条件写、按键排序与 StartAfter 分页。
 3. 设置 `ORBIT_SANDBOX_IMAGES`（逗号分隔的镜像列表）、`ORBIT_INTERNAL_URL`（Gateway 可访问的 Orbit 地址）和 `ORBIT_MODEL`（新会话默认模型）。引擎为 DSH。主题版本可指定模型，创建会话时固定，重建时沿用。模型留空时依赖平台保持默认值兼容。MCP 工具发现地址按需配置 `ORBIT_MCP_DISCOVERY_ENDPOINTS`。
 4. 通过 `SPRING_PROFILES_ACTIVE=runtime` 启动 JAR。默认端口 8080，管理端 `/admin/`、健康检查 `/actuator/health`、OpenAPI `/api-docs`。保持 `application.template.yaml` 和 `application.yaml` 一致。
@@ -41,11 +43,11 @@ HTTP JSON 沿用 snake_case。查询参数见 OpenAPI。时间采用 UTC，审�
 
 ## 联调流程
 
-1. 通过控制台发布主题及资源。初始文件可上传，或配置可匿名浅克隆的 HTTPS Git 分支。启动时由沙箱初始化临时 `templates/`，热复用保留修改，回收后丢弃。用户记忆按主题和用户独立发布，新实例读取最新版本。
+1. 通过控制台发布主题及资源。初始文件可上传，或配置可匿名浅克隆的 HTTPS Git 分支。启动时由沙箱初始化临时 `templates/`，热复用保留修改，重建时按当前版本重新投放。补充方案第 11 章要求工作区其余文件由平台按会话挂载持久卷保留。用户记忆按主题和用户独立发布，新实例读取最新版本。
 2. 业务服务携带 `X-User-Id`，以 `{"topic_id":"finance"}` 调用 `POST /sessions`。用返回的 `session_id` 调用 `POST /sessions/{id}/connections`。202 时按 Retry-After 重试。200 返回 `wss_url`、`traffic_token`、`ticket` 和绑定信息。每次重连重新申请，历史查询无需启动沙箱。
 3. 沙箱从 `ORBIT_BOOTSTRAP_KEY` 读取指定版本配置，从 `ORBIT_SESSION_PREFIX` 获取会话目录。DSH 维护 `history/native/` 与会话映射。沙箱侧的对象存储授权需要独立配置，必须阻止普通工具伪造任务及审计记录。
 4. Gateway 以 `{"generation":1}` 调用 `POST /internal/sandboxes/{id}/ready`。AGS 校验 TrafficToken 后，Gateway 以 `{"ticket":"…"}` 调用同路径的 `redeem`，Ticket 有效 60 秒且仅能核销一次。Gateway 负责单连接、ACP 恢复、忙时续期及取消执行。
-5. S3 根目录为 `topics/{topic}/users/{user}/sessions/{session}/`，以实际注入的前缀为准。聊天分片 `messages/000000000001.jsonl` 每行包含 `taskId,generation,role,content`。任务目录 `generations/{generation}/tasks/{taskId}/` 的 `started.json` 与 `finished.json` 沿用方案第十二章的 camelCase 格式。开始写入失败须终止执行，结束缺失不补写。Hook 将审计事件写入 `audit/{eventId}.json`。管理端统一查询会扫描审计对象，大规模使用前需验证开销。
+5. S3 根目录为 `topics/{topic}/users/{user}/sessions/{session}/`，以实际注入的前缀为准。聊天分片 `messages/000000000001.jsonl` 每行包含 `taskId,generation,role,content`，新分片附带 ACP `messageId`，HTTP 返回 `message_id`。任务目录 `generations/{generation}/tasks/{taskId}/` 的 `started.json` 与 `finished.json` 沿用方案第十二章的 camelCase 格式。开始写入失败须终止执行，结束缺失不补写。Hook 将审计事件写入 `audit/{eventId}.json`。管理端统一查询会扫描审计对象，大规模使用前需验证开销。
 6. 身份服务向 `POST /internal/verify` 提交 `user_id,topic_id,session_id,sandbox_id,generation,task_id,audience`。Orbit 检查当前权限、绑定、实例创建时的 MCP 范围及 S3 记录。结束记录丢失会导致仍在当前代次内的旧任务可能通过校验。最终授权与短期令牌签发由业务服务完成。
 7. 业务服务按 `GET /sessions/{id}/messages` 或 `/tasks` 查询，续页传 `cursor`。任务详情、审计和取消使用 `/tasks/{id}`、`/tasks/{id}/audit` 和 `POST /tasks/{id}/cancel`，同时传 `sessionId` 和 `generation` 查询参数。
 
@@ -77,3 +79,22 @@ Orbit 以沙箱 ID 作为 [StartSandboxInstance](https://cloud.tencent.com/docum
 本地默认使用单进程内存。生产环境需配置共享的 `orbit.ags.ready-redis-uri`，用于在跨节点重试时返回原凭证。远程连接使用 `rediss://`，仅本机测试允许 `redis://127.0.0.1`。使用专用易失实例，关闭 RDB、AOF、备份和请求内容日志，禁止手工持久化。应用会读取 save 和 appendonly 选项。需限制网络和缓存权限。首次签发结果不明或凭证丢失时拒绝补签，防止延长有效期。缓存与数据库同时丢失无法提供跨故障的绝对一次性保证。
 
 联调测试可设置 `ORBIT_TEST_READY_REDIS_URI` 指向专用临时 Redis，并开启 `ORBIT_INTEGRATION=true`。请勿使用已有业务缓存。
+
+## DSH 原生插件与沙箱镜像
+
+实现依据为[插件与护栏补充方案](docs/superorbit-dsh-plugins-and-guardrails.md)。在仓库根目录执行以下检查。构建需要本地 DSH 基础镜像，桥接测试默认读取相邻的 dsh-agent 仓库及其已安装依赖，版本固定在 `304c7a0`。可通过 `DSH_AGENT_DIR` 指定路径。
+
+```sh
+(cd plugins && bun install --frozen-lockfile && bun run typecheck && bun test)
+sh sandbox/bridge/test.sh
+docker build --platform linux/amd64 -f sandbox/Dockerfile -t orbit-superorbit:dev .
+uv run --with boto3 python sandbox/smoke.py
+```
+
+镜像测试使用 Docker Desktop 的 `host.docker.internal`、临时 SeaweedFS 及离线模型。启动时从 bootstrap 的 `manifest` 核对技能、模板来源和内容摘要，缺失已发布资源时禁止就绪。构建时校验 DSH 源文件摘要并应用 `sandbox/bridge/dsh.patch`，通用接入层随镜像一同版本化。运行时复用宿主的 Cordis 和 DSH 依赖。镜像默认运行标准输入输出 ACP，`http` 参数供本地联调。
+
+- Gateway 启动 DSH 并保持其进程与 ACP 通道跨客户端连接存活。等 stderr 输出 `ACP_READY` 且 Gateway 自身就绪后才调用 ready。启动失败或退出不得注册。恢复错误按上文上报。续期 STS 只保留在 Gateway。
+- 单进程绑定一个 Orbit 会话。工作路径默认为 `/workspace`，由平台按会话挂载独立持久卷并赋予 bun 用户写权限。镜像负责首次启动时投放 `templates/`，Gateway 无需重复投放。首次 `session/new`，重连使用相同 cwd、sessionId 和 `session/resume`。每次 `session/prompt` 由 Gateway 设置 `_meta.taskId`，HTTP 测试入口使用顶层 `taskId`。支持文本提问。客户端断开时保留后台任务，显式取消使用 ACP cancel。
+- 存储角色由沙箱平台通过 `S3_BUCKET`、`S3_ENDPOINT`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` 和可选 `S3_SESSION_TOKEN` 独立注入。只读本代 bootstrap 与主题 skills、mcp、templates 对象，读写会话下的 `history/native/session.jsonl`、公开 messages 分片及本代 tasks，对 messages 允许列举。必须支持 If-None-Match 条件创建。原生历史包含私有上下文，仅向客户端回放已审核的公开分片。
+- 保持镜像和配置只读，隔离工作区、凭据及私有历史。当前主题没有任意 Shell 授权，拒绝 Bash。文件编辑器按执行策略限制在工作区。技能正文来自已验证的 `SKILL.md`，附件通过 `orbit_skill_read` 按技能标识和相对路径只读访问。模型使用 DSH 原有 provider 配置。启用相关性时提供 `ORBIT_DECISION_URL`、`ORBIT_DECISION_MODEL`、`ORBIT_DECISION_TOKEN`。现有主题默认完整缓冲审核，快照可选 `policy.output_mode` 支持 `enforce`、`audit`、`off`。
+- 配置 MCP 时提供 `ORBIT_MCP_HELPERS` JSON，例如 `{"enterprise":{"url":"https://identity.example/exchange","sha256":"<已发布 helper.content 的 SHA-256>"}}`。部署方负责在该受信任地址提供企业换票服务。插件先调用 Orbit verify，再向换票服务 POST 相同绑定字段。企业服务须独立核验并授权，返回含 `access_token` 的 JSON。插件使用临时令牌调用 MCP Streamable HTTP 2025-06-18，支持文本结果，不执行从 S3 下载的 Helper 源码。

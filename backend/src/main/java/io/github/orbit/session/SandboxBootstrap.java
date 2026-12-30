@@ -1,6 +1,7 @@
 package io.github.orbit.session;
 
 import io.github.orbit.sandbox.ObjectKeys;
+import io.github.orbit.sandbox.PublishedObjects;
 import io.github.orbit.sandbox.ResourceStore;
 import io.github.orbit.session.SandboxBindings.Sandbox;
 import io.github.orbit.topic.MemoryPublisher;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 class SandboxBootstrap {
   private final ResourceStore resources;
+  private final PublishedObjects published;
   private final MemoryPublisher memory;
 
   @Value("${orbit.internal-url:http://orbit:8080}")
@@ -27,6 +29,7 @@ class SandboxBootstrap {
   private record Configuration(
       TopicAccess.Policy policy,
       String resourcesPrefix,
+      PublishedObjects.Manifest manifest,
       long memoryVersion,
       String memory,
       String model) {}
@@ -37,6 +40,9 @@ class SandboxBootstrap {
         new Configuration(
             policy,
             ObjectKeys.resources(box.topicId(), box.configVersion()),
+            policy.resourcesId() == null
+                ? null
+                : published.manifest(box.topicId(), box.configVersion(), policy.resourcesId()),
             box.memoryVersion(),
             memory.available(box.topicId(), box.userId(), box.memoryVersion(), policy),
             sessions.model(box.sessionId()));

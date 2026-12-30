@@ -134,7 +134,14 @@ class TopicCatalog {
       @NotNull @Size(max = 256) String denyOutput,
       @Positive int maxActive,
       @Valid ExecutionPolicy execution,
-      Relevance relevance) {}
+      Relevance relevance,
+      TopicAccess.OutputMode outputMode) {
+    public Configuration {
+      // Older S3 drafts predate output_mode. ResourceStore verifies the original bytes before
+      // decoding.
+      outputMode = TopicAccess.OutputMode.effective(outputMode, false);
+    }
+  }
 
   record Stored(
       String name,
@@ -148,7 +155,8 @@ class TopicCatalog {
       String denyOutput,
       int maxActive,
       String executionJson,
-      String relevanceJson) {
+      String relevanceJson,
+      TopicAccess.OutputMode outputMode) {
     // Releases created through the original single-skill API have no resource manifest.
     TopicResources legacy() {
       return new TopicResources(List.of(skill(skills)), List.of(), List.of());
@@ -199,6 +207,7 @@ class TopicCatalog {
         r.denyOutput(),
         r.maxActive(),
         policies.read(r.executionJson()),
-        r.relevanceJson() == null ? null : json.readValue(r.relevanceJson(), Relevance.class));
+        r.relevanceJson() == null ? null : json.readValue(r.relevanceJson(), Relevance.class),
+        r.outputMode());
   }
 }

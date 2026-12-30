@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "orbit",
+  "extends": "minimal",
+  "plugins": [
+    {"id": "orbit-audit", "module": "audit.ts", "requires": ["tools"]},
+    {"id": "orbit-guardrails", "module": "guardrails.ts", "requires": ["tools", "system-prompt"]},
+    {"id": "orbit-mcp", "module": "mcp.ts", "requires": ["tools"]}
+  ]
+}

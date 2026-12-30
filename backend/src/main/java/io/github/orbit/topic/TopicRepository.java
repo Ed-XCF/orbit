@@ -31,9 +31,9 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       insert into orbit_release(topic_id,version,image,model,skills,audience,deny_input,deny_output,max_active,
-       display_name,description,resources_id,mcp_grants,execution_json,relevance_json,created_at)
+       display_name,description,resources_id,mcp_grants,execution_json,relevance_json,output_mode,created_at)
       values(:topic,:version,:image,:model,:skills,:audience,:input,:output,:maximum,
-       :name,:description,:resources,:mcp,:execution,:relevance,now())
+       :name,:description,:resources,:mcp,:execution,:relevance,:outputMode,now())
       on conflict do nothing
       """)
   int add(
@@ -51,7 +51,8 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       String resources,
       String mcp,
       String execution,
-      String relevance);
+      String relevance,
+      String outputMode);
 
   @Modifying
   @Query(
@@ -118,14 +119,14 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       """
       select coalesce(display_name,topic_id) as name,description,image,model,resources_id,skills,audience,deny_input,
-        deny_output,max_active,execution_json,relevance_json from orbit_release where topic_id=:topic and version=:version
+        deny_output,max_active,execution_json,relevance_json,output_mode from orbit_release where topic_id=:topic and version=:version
       """)
   Optional<TopicCatalog.Stored> release(String topic, long version);
 
   String ACCESS =
       """
       select t.engine,t.policy_version,t.block_output,r.image,r.skills,r.audience,r.resources_id,r.mcp_grants,
-        r.deny_input,r.deny_output,r.execution_json,r.relevance_json,
+        r.deny_input,r.deny_output,r.execution_json,r.relevance_json,r.output_mode,
         coalesce(r.max_active,32) as max_active
       from orbit_topic t
       left join orbit_release r on r.topic_id=t.topic_id and r.version=t.policy_version and not r.draft_only

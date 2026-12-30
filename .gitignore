@@ -36,3 +36,5 @@ __pycache__/
 !.env.example
 .idea/
 *.iml
+
+plugins/node_modules/

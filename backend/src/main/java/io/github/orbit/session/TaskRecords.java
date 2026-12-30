@@ -47,7 +47,7 @@ class TaskRecords {
 
   record Tasks(List<Task> tasks, String nextCursor) {}
 
-  record Message(String taskId, long generation, String role, String content) {}
+  record Message(String taskId, long generation, String role, String content, String messageId) {}
 
   record Messages(List<Message> messages, String nextCursor) {}
 

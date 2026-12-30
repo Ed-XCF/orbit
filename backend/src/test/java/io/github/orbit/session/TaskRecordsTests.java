@@ -52,6 +52,15 @@ class TaskRecordsTests {
   }
 
   @Test
+  void historyPreservesAcpMessageIdsAndReadsLegacySegments() throws IOException {
+    var withId = MESSAGE.replace("{", "{\"messageId\":\"msg-1\",");
+    put(SESSION + "messages/0001.jsonl", withId + MESSAGE);
+    var messages = records.messages(OWNER.directory(), "", 10).messages();
+    assertThat(messages.getFirst().messageId()).isEqualTo("msg-1");
+    assertThat(messages.getLast().messageId()).isNull();
+  }
+
+  @Test
   void historyCursorResumesWithinAndBetweenSegments() throws IOException {
     put(SESSION + "messages/0001.jsonl", MESSAGE + MESSAGE.replace("蓝色", "黄色"));
     put(SESSION + "messages/0002.jsonl", MESSAGE.replace("蓝色", "绿色"));
@@ -82,21 +91,21 @@ class TaskRecordsTests {
 
   @Test
   void memoryRequiresSuccessfulDeliveryOfTheSameTask() throws IOException {
-    var question = new TaskRecords.Message("t", 2, "user", "记住：喜欢蓝色");
+    var question = new TaskRecords.Message("t", 2, "user", "记住：喜欢蓝色", null);
     put(TASK + "started.json", START);
     assertThat(records.preferenceSource(OWNER.directory(), question)).isEmpty();
     put(TASK + "finished.json", END);
     assertThat(records.preferenceSource(OWNER.directory(), question)).isPresent();
     assertThat(
             records.preferenceSource(
-                OWNER.directory(), new TaskRecords.Message("t", 2, "assistant", "记住：喜欢蓝色")))
+                OWNER.directory(), new TaskRecords.Message("t", 2, "assistant", "记住：喜欢蓝色", null)))
         .isEmpty();
     var second = TASK.replace("2/tasks", "3/tasks");
     put(second + "started.json", START.replace(":2,", ":3,"));
     put(second + "finished.json", END.replace("DELIVERED", "BLOCKED"));
     assertThat(
             records.preferenceSource(
-                OWNER.directory(), new TaskRecords.Message("t", 3, "user", "记住：喜欢红色")))
+                OWNER.directory(), new TaskRecords.Message("t", 3, "user", "记住：喜欢红色", null)))
         .isEmpty();
   }
 
@@ -111,7 +120,7 @@ class TaskRecordsTests {
   void missingStartCannotPreventOtherPreferencesFromBeingProcessed() throws IOException {
     assertThat(
             records.preferenceSource(
-                OWNER.directory(), new TaskRecords.Message("t", 2, "user", "记住：喜欢蓝色")))
+                OWNER.directory(), new TaskRecords.Message("t", 2, "user", "记住：喜欢蓝色", null)))
         .isEmpty();
   }
 }

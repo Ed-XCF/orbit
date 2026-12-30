@@ -23,6 +23,7 @@ import type { Api } from "./api"
 import {
   defaultExecution,
   changes,
+  outputMode,
   syncServices,
   type Resources,
   type Config,
@@ -42,10 +43,15 @@ type Props = Actions & {
   live: Config | null
   capacity: Capacity
 }
+const outputModes = {
+  enforce: "强制审核",
+  audit: "仅审计",
+  off: "关闭",
+}
 const checks = {
   deny_input: { title: "输入护栏", hint: "命中拦截词时拒绝提交。凭证检查始终生效。" },
   relevance: { title: "提问相关性", hint: "根据服务范围判断是否放行、请用户补充信息或拒绝提问。" },
-  deny_output: { title: "输出护栏", hint: "命中拦截词时阻止交付。凭证检查始终生效。" },
+  deny_output: { title: "输出护栏", hint: "强制审核通过后才交付回答。仅审计或关闭时实时输出。" },
 }
 type CheckKey = keyof typeof checks
 type EditMode = "info" | "settings" | CheckKey
@@ -325,6 +331,12 @@ function CheckPanel({
         <RelevanceSummary value={config.relevance} />
       ) : (
         <dl className="execution-facts">
+          {kind === "deny_output" && (
+            <>
+              <dt>输出模式</dt>
+              <dd>{outputModes[outputMode(config)]}</dd>
+            </>
+          )}
           <dt>{kind === "deny_input" ? "输入拦截词" : "输出拦截词"}</dt>
           <dd className="break-all">{config[kind] || "未设置"}</dd>
         </dl>
@@ -402,14 +414,35 @@ function EditConfig({
         <RelevanceEditor value={cfg.relevance} change={(relevance) => set({ ...cfg, relevance })} />
       ) : (
         <>
+          {mode === "deny_output" && (
+            <label className="field">
+              <span>输出模式</span>
+              <NativeSelect
+                value={outputMode(cfg)}
+                onChange={(event) => update("output_mode", event.target.value)}
+              >
+                {Object.entries(outputModes).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </NativeSelect>
+              <small>
+                仅审计会记录命中结果，关闭会跳过输出检查。两种模式均可能直接交付敏感内容。平台强制阻断始终优先。
+              </small>
+            </label>
+          )}
           <Field
             label={mode === "deny_input" ? "输入拦截词" : "输出拦截词"}
+            disabled={mode === "deny_output" && outputMode(cfg) === "off"}
             value={cfg[mode]}
             maxLength={256}
             placeholder="可留空"
             onChange={(e) => update(mode, e.target.value)}
           />
-          <small>按一个完整字符串匹配，留空不增加限制。凭证检查始终开启。</small>
+          <small>
+            按一个完整字符串匹配，留空不增加限制。{mode === "deny_input" && "凭证检查始终开启。"}
+          </small>
         </>
       )}
     </Dialog>

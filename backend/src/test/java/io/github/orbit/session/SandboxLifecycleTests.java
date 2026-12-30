@@ -171,7 +171,8 @@ class SandboxLifecycleTests {
               "",
               1,
               null,
-              null);
+              null,
+              TopicAccess.OutputMode.ENFORCE);
       when(topics.require(eq("topic"), anyBoolean())).thenReturn(policy);
       var access = new SessionAccess(db, topics, audit);
 

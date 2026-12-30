@@ -41,11 +41,23 @@ public class PublishedObjects {
     return key;
   }
 
+  public record Manifest(String skillsSha256, String templateKind, String templateSha256) {}
+
+  public Manifest manifest(String topic, long version, String key) throws IOException {
+    return verified(topic, version, key).manifest();
+  }
+
   public TopicResources resources(String topic, long version, String key) throws IOException {
+    return verified(topic, version, key).resources();
+  }
+
+  private record Verified(TopicResources resources, Manifest manifest) {}
+
+  private Verified verified(String topic, long version, String key) throws IOException {
     if (!key.matches("[0-9a-f]{64}")) throw new IOException("Invalid resource key");
     var prefix = ObjectKeys.resources(topic, version);
-    var skills =
-        mapper.readValue(objects.required(prefix + "skills/" + key), TopicResources.Skill[].class);
+    var rawSkills = objects.required(prefix + "skills/" + key);
+    var skills = mapper.readValue(rawSkills, TopicResources.Skill[].class);
     var mcp = mapper.readValue(objects.required(prefix + "mcp/" + key), Mcp.class);
     var templates = new TreeMap<String, String>();
     byte[] index = objects.optional(prefix + "templates/index-" + key);
@@ -63,7 +75,13 @@ public class PublishedObjects {
     var resources =
         new TopicResources(List.of(skills), mcp.servers(), mcp.helpers(), templates, git);
     if (!key.equals(objects.fingerprint(resources))) throw new IOException("Corrupt resources");
-    return resources;
+    byte[] source = index == null ? descriptor : index;
+    return new Verified(
+        resources,
+        new Manifest(
+            ResourceStore.digest(rawSkills),
+            index != null ? "index" : descriptor != null ? "git" : "empty",
+            source == null ? null : ResourceStore.digest(source)));
   }
 
   public record Memory(String topic, String user, long version, List<String> preferences) {

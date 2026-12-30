@@ -42,7 +42,12 @@ class TopicAdministration {
       @NotNull @Size(max = 256) String denyOutput,
       @Positive int maxActive,
       @Valid ExecutionPolicy execution,
-      @NotNull Relevance relevance) {
+      @NotNull Relevance relevance,
+      TopicAccess.OutputMode outputMode) {
+    public Release {
+      outputMode = TopicAccess.OutputMode.effective(outputMode, false);
+    }
+
     @com.fasterxml.jackson.annotation.JsonSetter("observe")
     void rejectRetiredMode(Boolean value) {
       if (Boolean.TRUE.equals(value))
@@ -79,7 +84,8 @@ class TopicAdministration {
             key,
             grants,
             policies.write(release.execution()),
-            json.writeValueAsString(release.relevance()))
+            json.writeValueAsString(release.relevance()),
+            release.outputMode().name())
         != 1) throw new ServiceException(HttpStatus.CONFLICT);
     audit.configuration(topic, release.version(), "TOPIC_PUBLISH", Map.of());
   }
@@ -124,6 +130,7 @@ class TopicAdministration {
     if (before == null
         || !config.denyInput().equals(before.denyInput())
         || !config.denyOutput().equals(before.denyOutput())
+        || config.outputMode() != before.outputMode()
         || !java.util.Objects.equals(config.relevance(), before.relevance())
         || !java.util.Objects.equals(config.execution(), before.execution()))
       audit.configuration(topic, null, "GUARD_UPDATE", detail);
@@ -175,7 +182,8 @@ class TopicAdministration {
                 key,
                 mcp,
                 policies.write(config.execution()),
-                json.writeValueAsString(config.relevance()))
+                json.writeValueAsString(config.relevance()),
+                config.outputMode().name())
             != 1
         || topics.activate(topic, version, publication.enabled(), null) != 1)
       throw new ServiceException(HttpStatus.CONFLICT);

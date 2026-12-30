@@ -1,0 +1,599 @@
+diff --git a/src/bridge.ts b/src/bridge.ts
+index 414014c..ffd27a4 100644
+--- a/src/bridge.ts
++++ b/src/bridge.ts
+@@ -23 +23 @@
+-import { randomUUID } from "node:crypto"
++import { lifecycle } from "./lifecycle.ts"
+@@ -110 +110,9 @@ interface SessionRecord {
+-        revision: number
++        done: PromiseWithResolvers<void>
++        taskId: string
++        blocks: Map<number, string>
++        streamed: string
++        thoughts: string
++        details: string
++        sent: Promise<boolean>
++        output: string
++        failed: boolean
+@@ -171,0 +180,3 @@ export function apply(ctx: Context, config: AcpConfig): void {
++  const gate = lifecycle()
++  const jsonl = ctx.get("sessionPersistence")
++  if (!jsonl) throw new Error("Missing session persistence")
+@@ -195,3 +206,23 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-  const notify = (notification: UpdateSessionNotification): void => {
+-    void client.notify("session/update", notification).catch((error: unknown) => {
+-      logger.warn(`acp: session/update failed: ${String(error)}`)
++  // Keep auxiliary channels separate so intervening frames cannot split a text match.
++  const visibleText = (value: unknown): string => {
++    if (typeof value === "string") return value
++    if (!value || typeof value !== "object") return ""
++    return Object.values(value).map(visibleText).filter(Boolean).join("\n")
++  }
++  const notify = (notification: UpdateSessionNotification, streamedText?: string): void => {
++    const active = sessions.get(SessionId(notification.sessionId))?.inflight
++    const sent = client.notify("session/update", notification).then(() => true, () => {
++      logger.warn("acp: session/update failed")
++      return false
++    })
++    if (active) active.sent = Promise.all([active.sent, sent]).then(([prior, frame]) => {
++      if (frame && !gate.buffered) {
++        const update = notification.update
++        if (streamedText && update.sessionUpdate === "agent_message_chunk") active.streamed += streamedText
++        if (streamedText && update.sessionUpdate === "agent_thought_chunk") active.thoughts += streamedText
++        if (update.sessionUpdate === "tool_call_update")
++          active.details += "\n" + visibleText([update.title, update.rawInput, update.content])
++        if (update.sessionUpdate === "plan_update") active.details += "\n" + visibleText(update.plan)
++        if (update.sessionUpdate === "compaction_summary_chunk") active.details += "\n" + visibleText(update.content)
++      }
++      return prior && frame
+@@ -249,54 +279,0 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-  /**
+-   * Background LLM titling: after the first turn settles, one short generate
+-   * upgrades the deterministic first-prompt title. Best-effort by design —
+-   * the deterministic title is already on the wire, so a failed upgrade is
+-   * logged and the session keeps working (this is the "expected-failure
+-   * best-effort" category, not a swallowed error).
+-   */
+-  const refineTitle = async (record: SessionRecord, firstPrompt: string): Promise<void> => {
+-    if (config.titleModel === undefined || config.provider === undefined) return
+-    const signal = record.titleAbort.signal
+-    if (signal.aborted || closed || ownedRecord(record.agent) !== record) return
+-    try {
+-      const message = createUserMessage({ content: [{ type: "text", text: firstPrompt }], source: { kind: "user" } })
+-      // Reasoning models burn budget on reasoning before any text, so the cap
+-      // is generous and the effort drops to the model's own "low" when it
+-      // advertises one (efforts are adapter-owned; an invented id is rejected).
+-      const modelInfo = await ctx.llm.resolveModelInfo(config.provider, config.titleModel).catch(() => undefined)
+-      if (signal.aborted) return
+-      const lowEffort = modelInfo?.reasoning?.efforts.find((effort) => String(effort.id) === "low")?.id
+-      let title = ""
+-      for await (const chunk of ctx.llm.stream({
+-        provider: config.provider,
+-        model: config.titleModel,
+-        ...(lowEffort !== undefined ? { reasoningEffort: lowEffort } : {}),
+-        system:
+-          "Name this conversation from the user's first message, in the same language as that message. " +
+-          "Reply with the title only: at most six words, no quotes, no trailing punctuation.",
+-        messages: [message],
+-        maxTokens: 128,
+-        signal
+-      })) {
+-        if (chunk.type === "text-delta") title += chunk.text
+-        if (chunk.type === "finish" && chunk.reason.kind !== "stop" && chunk.reason.kind !== "max-tokens") {
+-          throw new Error(`title generation finished with ${chunk.reason.kind}`)
+-        }
+-      }
+-      title = title
+-        .trim()
+-        .replaceAll(/\s+/g, " ")
+-        .replaceAll(/^["'“”‘’「『]+|["'“”‘’」』.。!?]+$/g, "")
+-        .slice(0, 60)
+-      if (title.length === 0) return
+-      // The session may have closed while the title was generating.
+-      if (sessions.get(record.agent.session.id) !== record) return
+-      notify({
+-        sessionId: record.agent.session.id,
+-        update: { sessionUpdate: "session_info_update", title }
+-      })
+-    } catch (error: unknown) {
+-      if (signal.aborted) return
+-      logger.warn(`acp: llm session title failed: ${String(error)}`)
+-    }
+-  }
+-
+@@ -385 +362 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-    const models = await llm.listModels(config.provider)
++    const models = (await llm.listModels(config.provider)).filter((entry) => entry.id === config.model)
+@@ -400,0 +378,8 @@ export function apply(ctx: Context, config: AcpConfig): void {
++  // Only the host sees this private JSONL archive. ACP replay uses gate.history().
++  const archiveSession = async (record: SessionRecord): Promise<void> => {
++    await ctx.sessions.flush(record.agent.session)
++    const archive = await jsonl.stat(record.agent.session.id)
++    if (archive?.location?.kind !== "jsonl") throw internalError("missing session archive")
++    await gate.saveNative(await Bun.file(archive.location.path).text())
++  }
++
+@@ -404,0 +390 @@ export function apply(ctx: Context, config: AcpConfig): void {
++    inflight.done.resolve()
+@@ -457 +443,10 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-    const handle = await agents.resume({ resumeSessionId: sessionId, agentOptions: agentOptions(config) })
++    const handle = await agents.resume({
++      resumeSessionId: sessionId,
++      agentOptions: agentOptions(config),
++      setup: (_ctx, agent) => {
++        const current = agent.model.current()
++        const { provider, model } = config
++        if (provider && model && (provider !== current?.provider || model !== current?.model))
++          agent.model.select({ provider, model })
++      }
++    })
+@@ -471 +465,0 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      // An ordinary resume keeps the selection the Session recorded.
+@@ -478,50 +472,11 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-  /**
+-   * Replay the whole conversation as session/update frames (the replayFrom
+-   * { type: "start" } cursor). Committed messages only: user text as
+-   * user_message_chunk, assistant text/reasoning as message/thought chunks —
+-   * mirroring the live-stream vocabulary.
+-   */
+-  const replayHistory = (record: SessionRecord): void => {
+-    const sessionId = record.agent.session.id
+-    for (const event of record.agent.session.snapshotEvents()) {
+-      if (event.type === "user/message") {
+-        const message = event.data
+-        for (const block of message.content) {
+-          if (block.type === "text" && block.text.length > 0) {
+-            notify({
+-              sessionId,
+-              update: {
+-                sessionUpdate: "user_message_chunk",
+-                messageId: MessageId(message.id),
+-                content: { type: "text", text: block.text }
+-              }
+-            })
+-          }
+-        }
+-      } else if (event.type === "assistant/message") {
+-        const message = event.data.message
+-        for (const block of message.content) {
+-          if (block.type === "text" && block.text.length > 0) {
+-            notify({
+-              sessionId,
+-              update: {
+-                sessionUpdate: "agent_message_chunk",
+-                messageId: MessageId(message.id),
+-                content: { type: "text", text: block.text },
+-                _meta: turnMeta(record)
+-              }
+-            })
+-          } else if (block.type === "reasoning" && block.text.length > 0) {
+-            notify({
+-              sessionId,
+-              update: {
+-                sessionUpdate: "agent_thought_chunk",
+-                messageId: MessageId(`${message.id}/thought`),
+-                content: { type: "text", text: block.text }
+-              }
+-            })
+-          } else if (block.type === "image") {
+-            throw noImageAttachments(block.attachment.attachmentId)
+-          }
+-        }
+-      }
++  const replayHistory = async (record: SessionRecord): Promise<void> => {
++    // The private model log may contain rejected messages under an older policy.
++    for (const message of await gate.history()) {
++      const content = { type: "text" as const, text: message.text }
++      const messageId = MessageId(message.id)
++      notify({
++        sessionId: record.agent.session.id,
++        update: message.role === "user"
++          ? { sessionUpdate: "user_message_chunk", content, messageId }
++          : { sessionUpdate: "agent_message_chunk", content, messageId, _meta: turnMeta(record) }
++      })
+@@ -530,0 +486,3 @@ export function apply(ctx: Context, config: AcpConfig): void {
++  const missingSuffix = (fullText: string, prefix: string): string =>
++    fullText.startsWith(prefix) ? fullText.slice(prefix.length) : ""
++
+@@ -538,5 +495,0 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-  // v2 ContentChunk requires messageId (chunks of one message share it; a change
+-  // starts a new message). One dsh step is one model response, so a
+-  // session/turn/step composite is a stable per-message identity; the start
+-  // frame is the only one that names the step, so it is remembered per attempt.
+-  const attemptMessageIds = new Map<string, MessageId>()
+@@ -544,2 +497,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-    const record = sessions.get(agent.session.header.id)
+-    if (record?.agent !== agent) return
++    const record = ownedRecord(agent)
++    const active = record?.inflight
++    if (!record || !active || active.cancelled || gate.buffered) return
++    if (frame.type === "start" || frame.type === "end") {
++      active.blocks.clear()
++      return
++    }
+@@ -547,11 +505 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      if (frame.type === "start") {
+-        attemptMessageIds.set(frame.attemptId, MessageId(`${agent.session.id}/${frame.turn}/${frame.step}`))
+-        return
+-      }
+-      if (frame.type === "end") {
+-        attemptMessageIds.delete(frame.attemptId)
+-        return
+-      }
+-      const messageId = attemptMessageIds.get(frame.attemptId)
+-      if (messageId === undefined)
+-        throw new Error(`assistant stream chunk for attempt ${frame.attemptId} arrived before its start frame`)
++      const messageId = MessageId(active.taskId)
+@@ -559 +507,12 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      if (chunk.type === "text-delta" && chunk.text.length > 0) {
++      // Adapters may omit part or all of a block's deltas. Queue only a missing
++      // suffix before any subsequent block, preserving ACP notification order.
++      let text = ""
++      if (chunk.type === "text-delta") {
++        text = chunk.text
++        active.blocks.set(chunk.index, (active.blocks.get(chunk.index) ?? "") + text)
++      } else if (chunk.type === "block-end" && chunk.block.type === "text") {
++        const prefix = active.blocks.get(chunk.index) ?? ""
++        active.blocks.delete(chunk.index)
++        text = missingSuffix(chunk.block.text, prefix)
++      }
++      if (text) {
+@@ -565 +524 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-            content: { type: "text", text: chunk.text },
++            content: { type: "text", text },
+@@ -568 +527 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-        })
++        }, text)
+@@ -578 +537 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-        })
++        }, chunk.text)
+@@ -595,0 +555 @@ export function apply(ctx: Context, config: AcpConfig): void {
++          if (block.type === "text" && record.inflight) record.inflight.output += block.text
+@@ -597,0 +558,3 @@ export function apply(ctx: Context, config: AcpConfig): void {
++      } else if (gate.buffered) {
++        // Raw tool arguments, plans and compaction summaries may also echo protected text.
++        return
+@@ -665,8 +628,2 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-  ctx.on("agent/inbox/discarded", ({ agent, message }) => {
+-    const record = ownedRecord(agent)
+-    if (record === undefined) return
+-    const pending = record.pendingPrompts.get(message.id)
+-    if (pending === undefined) return
+-    record.pendingPrompts.delete(message.id)
+-    pending.reject(new RequestError(-32800, "Prompt discarded before insertion"))
+-  })
++  // Some native pre-step refusals discard the user message before insertion.
++  // Settle pending receipts with the final task outcome, after the safe reply.
+@@ -674,6 +631,3 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-  ctx.on("agent/error", ({ agent, turn, error }) => {
+-    const record = ownedRecord(agent)
+-    const inflight = record?.inflight
+-    if (record === undefined || inflight === undefined || inflight.turn === turn) return
+-    settlePrompt(record)
+-    reportIdle(record, "_error", `turn failed: ${errorChain(error)}`)
++  ctx.on("agent/error", ({ agent }) => {
++    const inflight = ownedRecord(agent)?.inflight
++    if (inflight) inflight.failed = true
+@@ -694 +648 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-        title: request.reason ?? `Allow ${request.toolName}?`,
++        title: gate.buffered ? "Allow tool?" : request.reason ?? `Allow ${request.toolName}?`,
+@@ -750 +704,4 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      const sessionId = SessionId(randomUUID())
++      if (params.cwd !== process.env.ALWITH_DSH_WORKSPACE_ROOT) throw invalidParams("invalid workspace")
++      const sessionId = SessionId(gate.sessionId)
++      if (sessions.has(sessionId) || await jsonl.stat(sessionId))
++        throw invalidParams("session already exists, use session/resume")
+@@ -774,0 +732 @@ export function apply(ctx: Context, config: AcpConfig): void {
++        await archiveSession(record)
+@@ -793 +751 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      const sessions = headers
++      const sessions = headers.filter((header) => header.id === gate.sessionId)
+@@ -807,0 +766,2 @@ export function apply(ctx: Context, config: AcpConfig): void {
++      if (params.sessionId !== gate.sessionId || params.cwd !== process.env.ALWITH_DSH_WORKSPACE_ROOT)
++        throw invalidParams("session binding mismatch")
+@@ -828 +788 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-        replayHistory(acquired)
++        await replayHistory(acquired)
+@@ -834,0 +795 @@ export function apply(ctx: Context, config: AcpConfig): void {
++      if (params.value !== config.model) throw invalidParams("model is fixed by the deployment")
+@@ -867 +828,3 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      if (record.inflight?.cancelled) throw invalidParams("session cancellation is still in progress")
++      if (record.inflight) throw invalidParams("another task is already active")
++      const taskId = params._meta?.["taskId"]
++      if (typeof taskId !== "string" || !taskId.trim()) throw invalidParams("missing taskId")
+@@ -873,6 +836 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      if (text.trim().length === 0) {
+-        // Mirror alwith-cli: an empty prompt reports idle(end_turn) and returns; it is not a protocol error.
+-        reportUserMessage(record, message.id, text)
+-        if (record.inflight === undefined) reportIdle(record, "end_turn")
+-        return { messageId: MessageId(message.id) }
+-      }
++      if (!text.trim()) throw invalidParams("empty prompt")
+@@ -884,25 +842,11 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      // Deterministic first-prompt title lands immediately (the host backfills
+-      // run-state titles from this frame); the LLM upgrade runs after settlement.
+-      const firstPrompt = !record.titled
+-      if (firstPrompt) {
+-        record.titled = true
+-        const title = text.trim().replaceAll(/\s+/g, " ").slice(0, 60)
+-        notify({
+-          sessionId: record.agent.session.id,
+-          update: { sessionUpdate: "session_info_update", title }
+-        })
+-      }
+-      const receipt = Promise.withResolvers<PromptResponse>()
+-      record.pendingPrompts.set(message.id, { text, resolve: receipt.resolve, reject: receipt.reject })
+-      if (record.inflight !== undefined) {
+-        record.inflight.revision++
+-        try {
+-          record.agent.followup(message)
+-        } catch (error: unknown) {
+-          record.pendingPrompts.delete(message.id)
+-          throw error
+-        }
+-        return receipt.promise
+-      }
+-      const inflight: NonNullable<SessionRecord["inflight"]> = {
+-        revision: 0,
++      // Reserve synchronously so simultaneous prompts cannot share a task.
++      const active: NonNullable<SessionRecord["inflight"]> = {
++        done: Promise.withResolvers<void>(),
++        taskId,
++        blocks: new Map(),
++        streamed: "",
++        thoughts: "",
++        details: "",
++        sent: Promise.resolve(true),
++        output: "",
++        failed: false,
+@@ -914 +858,24 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      record.inflight = inflight
++      record.inflight = active
++      const sendAnswer = (answer: string) => notify({
++        sessionId: record.agent.session.id,
++        update: {
++          sessionUpdate: "agent_message_chunk",
++          messageId: MessageId(taskId),
++          content: { type: "text", text: answer },
++          _meta: turnMeta(record)
++        }
++      }, answer)
++      let deliveryReason: keyof typeof idleReasons = "end_turn"
++      const deliver = async (answer: string, send: boolean): Promise<"CANCELLED" | "SENT" | "UNKNOWN"> => {
++        if (!active.cancelled && ownedRecord(record.agent) === record && send && answer) sendAnswer(answer)
++        const sent = await active.sent
++        if (active.cancelled || (!closed && ownedRecord(record.agent) !== record)) {
++          deliveryReason = "cancelled"
++          return "CANCELLED"
++        }
++        if (closed || !sent || (!send && active.streamed !== answer)) {
++          deliveryReason = "_error"
++          return "UNKNOWN"
++        }
++        return "SENT"
++      }
+@@ -916,6 +883,9 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-        record.agent.followup(message)
+-        notifyState(record, "running")
+-      } catch (error: unknown) {
+-        record.inflight = undefined
+-        record.pendingPrompts.delete(message.id)
+-        throw internalError(`prompt was not queued: ${errorChain(error)}`)
++        const refusal = await gate.begin(taskId, text, message.id, (notice: string) => deliver(notice, true))
++        if (refusal) {
++          settlePrompt(record)
++          if (ownedRecord(record.agent)) reportIdle(record, deliveryReason)
++          return { messageId: MessageId(message.id) }
++        }
++      } catch {
++        settlePrompt(record)
++        throw internalError("task admission denied")
+@@ -923,2 +893,3 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      // The response acknowledges insertion. Settlement independently waits for
+-      // whole-agent idle and durable storage, including followups during a flush.
++      const receipt = Promise.withResolvers<PromptResponse>()
++      record.pendingPrompts.set(message.id, { text, resolve: receipt.resolve, reject: receipt.reject })
++      // The ACP receipt acknowledges insertion, independently of the final idle frame.
+@@ -926,10 +897,4 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-        while (record.inflight === inflight) {
+-          const revision = inflight.revision
+-          await record.agent.whenIdle()
+-          await ctx.sessions.flush(record.agent.session)
+-          if (record.inflight !== inflight) return
+-          if (inflight.revision !== revision) continue
+-          const end = inflight.endReason
+-          settlePrompt(record)
+-          if (end?.kind === "error") {
+-            reportIdle(record, "_error", `turn failed: ${end.error.message}`)
++        let reason: keyof typeof idleReasons = "_error"
++        try {
++          if (active.cancelled || closed) {
++            reason = "cancelled"
+@@ -937,3 +902,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-            const reason: ReturnType<typeof turnEndToStopReason> =
+-              inflight.cancelled || end === undefined ? "cancelled" : turnEndToStopReason(end)
+-            reportIdle(record, reason)
++            record.agent.followup(message)
++            notifyState(record, "running")
++            await record.agent.whenIdle()
++            await archiveSession(record)
++            const end = active.endReason
++            if (active.cancelled) reason = "cancelled"
++            else if (!active.failed && end && end.kind !== "error") reason = turnEndToStopReason(end)
+@@ -941,2 +910,2 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-          if (firstPrompt) await refineTitle(record, text)
+-          return
++        } catch {
++          reason = "_error"
+@@ -944,5 +913,29 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      })().catch((error: unknown) => {
+-        if (record.inflight !== inflight) return
+-        settlePrompt(record)
+-        reportIdle(record, "_error", `turn settlement failed: ${errorChain(error)}`)
+-      })
++        try {
++          const status = reason === "_error" ? "FAILED" : reason === "cancelled" ? "CANCELLED" :
++            active.endReason?.kind === "blocked" ? "BLOCKED" : "COMPLETED"
++          // Some adapters commit a complete text block with few or no deltas.
++          // Only extend an exact prefix. Divergent retries cannot be retracted.
++          const sent = await active.sent
++          if (sent && status === "COMPLETED" && !gate.buffered && !active.cancelled &&
++              ownedRecord(record.agent) === record) {
++            const suffix = missingSuffix(active.output, active.streamed)
++            if (suffix) {
++              sendAnswer(suffix)
++              await active.sent
++            }
++          }
++          const visible = [active.streamed, active.thoughts, active.details].filter(Boolean).join("\n")
++          const sendReply = gate.buffered || status === "BLOCKED"
++          await gate.finish(status, active.output, (answer: string) => deliver(answer, sendReply), visible)
++          if (status === "BLOCKED" && deliveryReason === "end_turn") {
++            record.pendingPrompts.delete(message.id)
++            receipt.resolve({ messageId: MessageId(message.id) })
++          }
++          if (deliveryReason !== "end_turn") reason = deliveryReason
++        } catch {
++          reason = "_error"
++        } finally {
++          settlePrompt(record)
++          if (ownedRecord(record.agent)) reportIdle(record, reason)
++        }
++      })()
+@@ -959,0 +953 @@ export function apply(ctx: Context, config: AcpConfig): void {
++      if (record.inflight) record.inflight.cancelled = true
+@@ -961 +955 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      settlePrompt(record)
++      await record.inflight?.done.promise
+@@ -997,0 +992,2 @@ export function apply(ctx: Context, config: AcpConfig): void {
++      // Transport teardown can be caused by a rejected write. Only explicit
++      // session/cancel and session/close establish a user cancellation.
+@@ -999 +994,0 @@ export function apply(ctx: Context, config: AcpConfig): void {
+-      settlePrompt(record)
+@@ -1003,0 +999 @@ export function apply(ctx: Context, config: AcpConfig): void {
++          await record.inflight?.done.promise
+diff --git a/src/http-acp.ts b/src/http-acp.ts
+index 1968a9b..7a24351 100644
+--- a/src/http-acp.ts
++++ b/src/http-acp.ts
+@@ -120,0 +121 @@ export async function createHttpChat(
++          _meta: { taskId: session?.taskId },
+diff --git a/src/http.ts b/src/http.ts
+index 0b0c28c..c3761eb 100644
+--- a/src/http.ts
++++ b/src/http.ts
+@@ -10 +10 @@ export type ChatCallback = (
+-  session?: { requested: string | undefined; opened: (id: string) => void }
++  session?: { taskId: string; requested: string | undefined; opened: (id: string) => void }
+@@ -69 +69 @@ export function createHttpServer(options: HttpOptions) {
+-      const allowed = new Set(["model", "messages", "stream", "sessionId"])
++      const allowed = new Set(["model", "messages", "stream", "sessionId", "taskId"])
+@@ -70,0 +71,2 @@ export function createHttpServer(options: HttpOptions) {
++      const taskId = body.taskId
++      if (typeof taskId !== "string" || !taskId.trim()) return error(400, "Missing taskId")
+@@ -86 +88 @@ export function createHttpServer(options: HttpOptions) {
+-      const session = { requested, opened: (value: string) => { sessionId = value } }
++      const session = { taskId, requested, opened: (value: string) => { sessionId = value } }
+diff --git a/src/main.ts b/src/main.ts
+index cfcf714..9e7899f 100755
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -8 +8,5 @@
+-import { homedir } from "node:os"
++import { tmpdir } from "node:os"
++import { mkdtemp } from "node:fs/promises"
++import { SessionId } from "@deepseek-ai/dsh-session"
++import { logPath } from "@deepseek-ai/dsh-session-persistence-jsonl/src/format.ts"
++import { lifecycle } from "./lifecycle.ts"
+@@ -17,2 +21 @@ import { defaultCredentialsFile } from "./oauth.ts"
+-import { defaultPluginsFile, runPluginsCli } from "./plugins-cli.ts"
+-import { loadPluginOverrides } from "./plugins.ts"
++import { runPluginsCli } from "./plugins-cli.ts"
+@@ -42 +44,0 @@ async function startServer(): Promise<void> {
+-  const model = process.env.ALWITH_DSH_MODEL ?? "deepseek-v4-flash"
+@@ -46,35 +48,5 @@ async function startServer(): Promise<void> {
+-  // Background LLM session titles ride the session's model unless overridden.
+-  const titleModel = process.env.ALWITH_DSH_TITLE_MODEL ?? model
+-  // Session logs live under the sidecar's own home by default; the host
+-  // (ALwith Desktop) overrides this to its managed location.
+-  const sessionsRoot = process.env.ALWITH_DSH_SESSIONS_ROOT ?? join(homedir(), ".dsh-agent", "sessions")
+-  // Exactly one persistence provider per process. Standalone runs keep dsh's own
+-  // JSONL logs; ALwith Desktop selects the ALwith session library explicitly.
+-  const rawPersistence = process.env.ALWITH_DSH_PERSISTENCE ?? "dsh"
+-  if (rawPersistence !== "dsh" && rawPersistence !== "alwith") {
+-    throw new Error(`unsupported ALWITH_DSH_PERSISTENCE "${rawPersistence}": expected dsh or alwith`)
+-  }
+-  const persistence = rawPersistence
+-  const projectsDir = process.env.ALWITH_DSH_PROJECTS_DIR
+-  if (persistence === "alwith" && projectsDir === undefined) {
+-    throw new Error("ALWITH_DSH_PERSISTENCE=alwith requires ALWITH_DSH_PROJECTS_DIR (the ALwith session library root)")
+-  }
+-  // The host spawns one sidecar per session and pins the sandbox workspace to
+-  // that session's cwd; standalone runs default to the process cwd.
+-  const workspaceRoot = process.env.ALWITH_DSH_WORKSPACE_ROOT ?? process.cwd()
+-  const permissionMode = (process.env.ALWITH_DSH_PERMISSION_MODE ?? "workspace-write") as
+-    "read-only" | "workspace-write" | "danger-full-access"
+-  // Preset gate fails loud on the modes this sidecar does not compose yet —
+-  // the host UI disables them, and a misrouted value must not silently degrade.
+-  const rawPreset = process.env.ALWITH_DSH_PRESET ?? "standard"
+-  const PRESETS = ["standard", "minimal", "code", "cordis"] as const
+-  // An absolute path names a preset package (alwith-dsh-preset.json + its plugin modules).
+-  const preset = isAbsolute(rawPreset) ? loadPresetPackage(rawPreset) : (rawPreset as (typeof PRESETS)[number])
+-  if (typeof preset === "string" && !(PRESETS as readonly string[]).includes(preset)) {
+-    throw new Error(
+-      `unsupported harness preset "${rawPreset}": this sidecar composes ${PRESETS.join(", ")} or an absolute preset package path`
+-    )
+-  }
+-
+-  // Per-plugin enable/disable + config; invalid content fails the spawn loud.
+-  const overrides = loadPluginOverrides(defaultPluginsFile())
++  const sessionsRoot = await mkdtemp(join(tmpdir(), "agent-private-"))
++  const workspaceRoot = process.env.ALWITH_DSH_WORKSPACE_ROOT
++  if (!workspaceRoot || !isAbsolute(workspaceRoot)) throw new Error("Invalid workspace root")
++  // Trusted, image-owned composition only. No overrides from the user profile.
++  const preset = loadPresetPackage("/opt/orbit/presets/orbit")
+@@ -96,2 +68 @@ async function startServer(): Promise<void> {
+-    persistence,
+-    projectsDir,
++    persistence: "dsh",
+@@ -101 +72 @@ async function startServer(): Promise<void> {
+-    permissionMode,
++    permissionMode: "workspace-write",
+@@ -103 +73,0 @@ async function startServer(): Promise<void> {
+-    overrides,
+@@ -108,0 +79,19 @@ async function startServer(): Promise<void> {
++  const gate = lifecycle()
++  const model = gate.model || process.env.ALWITH_DSH_MODEL || "deepseek-v4-flash"
++  const persistence = ctx.get("sessionPersistence")
++  if (!persistence) throw new Error("Missing session persistence")
++  const saved = await gate.readNative()
++  if (saved !== undefined) {
++    const id = SessionId(gate.sessionId)
++    await Bun.write(logPath(sessionsRoot, workspaceRoot, id, "none"), saved)
++    // stat reads only the header. Force a complete decode before signalling readiness.
++    const handle = await persistence.open(id, "read")
++    try {
++      const { events } = await handle.read()
++      if (events.length !== saved.trimEnd().split("\n").length - 1) throw new Error("Incomplete session archive")
++    } finally {
++      await handle.close()
++    }
++    const snapshot = await persistence.stat(id)
++    if (!snapshot || snapshot.header.cwd !== workspaceRoot) throw new Error("Invalid session archive")
++  }
+@@ -133 +122 @@ async function startServer(): Promise<void> {
+-    const chat = await createHttpChat(ctx, { provider, model, providerId, titleModel }, workspaceRoot)
++    const chat = await createHttpChat(ctx, { provider, model, providerId }, workspaceRoot)
+@@ -139 +128 @@ async function startServer(): Promise<void> {
+-      apply: (inner: typeof ctx) => Bridge.apply(inner, { provider, model, providerId, titleModel })
++      apply: (inner: typeof ctx) => Bridge.apply(inner, { provider, model, providerId })
+@@ -141,0 +131 @@ async function startServer(): Promise<void> {
++  process.stderr.write("ACP_READY\n")
+diff --git a/src/plugins.ts b/src/plugins.ts
+index 46ff2ee..9479307 100644
+--- a/src/plugins.ts
++++ b/src/plugins.ts
+@@ -348 +348 @@ export function pluginRows(options: ResolvedComposeOptions): PluginRow[] {
+-        { root: options.sessionsRoot }
++        { root: options.sessionsRoot, compression: "none" }

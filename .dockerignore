@@ -7,3 +7,6 @@ admin/node_modules/
 **/.env.*
 docs/
 tech-okf/
+
+plugins/node_modules/
+plugins/**/*.test.ts

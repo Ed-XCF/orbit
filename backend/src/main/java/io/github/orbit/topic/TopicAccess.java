@@ -16,6 +16,19 @@ import org.springframework.stereotype.Service;
 public class TopicAccess {
   private final TopicRepository topics;
 
+  public enum OutputMode {
+    @com.fasterxml.jackson.annotation.JsonProperty("enforce")
+    ENFORCE,
+    @com.fasterxml.jackson.annotation.JsonProperty("audit")
+    AUDIT,
+    @com.fasterxml.jackson.annotation.JsonProperty("off")
+    OFF;
+
+    static OutputMode effective(OutputMode mode, boolean blockOutput) {
+      return blockOutput || mode == null ? ENFORCE : mode;
+    }
+  }
+
   public record Policy(
       EngineName engine,
       long policyVersion,
@@ -29,7 +42,12 @@ public class TopicAccess {
       String denyOutput,
       int maxActive,
       String executionJson,
-      String relevanceJson) {
+      String relevanceJson,
+      OutputMode outputMode) {
+    public Policy {
+      outputMode = OutputMode.effective(outputMode, blockOutput);
+    }
+
     public boolean permits(String target, String tool) {
       return McpGrants.permits(audience, mcpGrants, target, tool);
     }
