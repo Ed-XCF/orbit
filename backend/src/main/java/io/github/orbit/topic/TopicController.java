@@ -1,8 +1,6 @@
 package io.github.orbit.topic;
 
 import io.github.orbit.Constants;
-import io.github.orbit.ServiceCredentials;
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
@@ -10,7 +8,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -19,11 +16,10 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@Profile("local")
+@Profile("runtime")
 @RequestMapping("/admin/topics")
 @RequiredArgsConstructor
 class TopicController {
-  private final ServiceCredentials access;
   private final TopicAdministration service;
   private final TopicCatalog catalog;
 
@@ -42,11 +38,6 @@ class TopicController {
       @PathVariable @Pattern(regexp = Constants.TOPIC_ID_PATTERN) String topic,
       @PathVariable @Positive long version) {
     return catalog.release(topic, version);
-  }
-
-  @ModelAttribute
-  void admin(HttpServletRequest request) {
-    access.authenticate(request, ServiceCredentials.Caller.ADMIN);
   }
 
   @PostMapping("/{topic}/draft")

@@ -16,11 +16,13 @@ import jakarta.validation.constraints.Size;
 import java.util.Map;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@Profile("runtime")
 @RequiredArgsConstructor
 class TopicAdministration {
   private final AuditLog audit;
@@ -66,6 +68,7 @@ class TopicAdministration {
             topic,
             release.version(),
             release.image(),
+            null,
             release.skills(),
             release.audience(),
             release.denyInput(),
@@ -115,6 +118,7 @@ class TopicAdministration {
       audit.configuration(topic, null, "EXCHANGE_UPDATE", detail);
     if (before == null
         || !config.image().equals(before.image())
+        || !java.util.Objects.equals(config.model(), before.model())
         || config.maxActive() != before.maxActive())
       audit.configuration(topic, null, "RUNTIME_UPDATE", detail);
     if (before == null
@@ -160,6 +164,7 @@ class TopicAdministration {
                 topic,
                 version,
                 config.image(),
+                config.model(),
                 names,
                 targets,
                 config.denyInput(),

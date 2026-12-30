@@ -1,13 +1,12 @@
 import type { Catalog, Registry, Config, ExecutionTrial, ExecutionResult, Capacity, View } from "./model"
 
-export function apiFor(token: string, onExpired: () => void) {
+export function apiFor() {
   async function request<T>(path: string, data?: unknown): Promise<T> {
     const response = await fetch("/admin/" + path, {
       method: data === undefined ? "GET" : "POST",
       redirect: "error",
       cache: "no-store",
       headers: {
-        Authorization: "Bearer " + token,
         "Content-Type": "application/json",
         "Accept-Language": "zh",
       },
@@ -16,9 +15,7 @@ export function apiFor(token: string, onExpired: () => void) {
       throw new Error("无法连接 Orbit，请检查服务和网络。")
     })
     if (!response.ok) {
-      if (response.status === 401) onExpired()
       const errors: Record<number, string> = {
-        401: "管理员令牌无效，请核对 ORBIT_ADMIN_TOKEN。",
         403: "当前账号没有操作权限。",
         404: "未找到配置，请刷新后重试。",
         409: "标识已存在或配置已变更，请检查标识或刷新后重试。",
@@ -33,6 +30,22 @@ export function apiFor(token: string, onExpired: () => void) {
   }
   const topic = (id: string) => "topics/" + encodeURIComponent(id)
   return {
+    sessions: (after: string) => request<SessionRow[]>("sessions?" + new URLSearchParams({ after })),
+    sandboxes: (offset: number) => request<Box[]>("sandboxes?offset=" + offset),
+    stop: (id: string) => request<void>("sandboxes/" + encodeURIComponent(id) + "/stop", {}),
+    access: (topic_id: string, user_id: string, enabled: boolean) =>
+      request<void>("access", { topic_id, user_id, enabled }),
+    versions: (topicId: string, userId: string, before?: number) =>
+      request<number[]>(
+        "memory/versions?" +
+          new URLSearchParams({ topicId, userId, ...(before ? { before: String(before) } : {}) }),
+      ),
+    memory: (topicId: string, userId: string, version: number) =>
+      request<string[]>("memory?" + new URLSearchParams({ topicId, userId, version: String(version) })),
+    tasks: (id: string, cursor: string) =>
+      request<TaskPage>(
+        "sessions/" + encodeURIComponent(id) + "/tasks?" + new URLSearchParams({ cursor }),
+      ),
     audit: (query: URLSearchParams) => request<AuditPage>("audit?" + query),
     list: () => request<Catalog>("topics"),
     read: (id: string) => request<View>(topic(id)),
@@ -57,7 +70,7 @@ export type Api = ReturnType<typeof apiFor>
 
 export type AuditEvent = {
   event_id: string
-  request_id: string
+  request_id?: string | null
   topic_id?: string
   user_id?: string
   run_id?: string
@@ -73,3 +86,18 @@ export type AuditEvent = {
   occurred_at: string
 }
 export type AuditPage = { events: AuditEvent[]; next_cursor?: string }
+
+export type SessionRow = { session_id: string; topic_id: string; user_id: string; enabled: boolean }
+export type Box = Omit<SessionRow, "enabled"> & {
+  sandbox_id: string
+  generation: number
+  status: string
+  stopped_at?: string
+}
+export type TaskPage = {
+  tasks: {
+    started: { task_id: string; generation: number }
+    finished?: { status: string; delivery_status: string }
+  }[]
+  next_cursor?: string
+}

@@ -77,7 +77,12 @@ public class TopicAccess {
     return topics.memoryVersion(topic, user);
   }
 
+  public List<Long> memoryVersions(String topic, String user, Long before) {
+    return topics.memoryVersions(topic, user, before);
+  }
+
   public PublishedObjects.Memory publishedMemory(String topic, String user, long version) {
+    if (!topics.published(topic, user, version)) throw new ServiceException(HttpStatus.NOT_FOUND);
     return topics.publishedMemory(topic, user, version);
   }
 

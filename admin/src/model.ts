@@ -32,6 +32,7 @@ export type Config = {
   name: string
   description: string
   image: string
+  model?: string | null
   resources: Resources
   max_active: number
   deny_input: string
@@ -110,7 +111,12 @@ export function changes(current: Config | null, draft: Config) {
     !same(current?.resources.git, draft.resources.git)
   )
     groups.push("初始文件")
-  if (!current || current.image !== draft.image || current.max_active !== draft.max_active)
+  if (
+    !current ||
+    current.image !== draft.image ||
+    (current.model ?? "") !== (draft.model ?? "") ||
+    current.max_active !== draft.max_active
+  )
     groups.push("运行设置")
   if ((current?.deny_input ?? "") !== draft.deny_input) groups.push("输入护栏")
   if (!same(current?.relevance ?? null, draft.relevance ?? null)) groups.push("提问相关性")
@@ -128,7 +134,8 @@ export function resourceErrors(resources: Resources) {
     if (items.some((r) => !r.name.trim())) return "请填写资源名称。"
   }
   for (const s of resources.servers) {
-    if (!s.helper || !resources.helpers.some((h) => h.id === s.helper)) return s.name + " 需要绑定换票程序。"
+    if (!s.helper || !resources.helpers.some((h) => h.id === s.helper))
+      return s.name + " 需要绑定换票程序。"
     if (!s.tools.length || s.tools.some((tool) => !/^[\w.-]{1,128}$/.test(tool)))
       return "请输入工具名称，仅允许英文、数字、点、短横线和下划线。"
     if (!/^(https:\/\/[^@/?#\s]+|http:\/\/127\.0\.0\.1(:\d+)?)(\/[^?#\s]*)?$/.test(s.endpoint))
@@ -157,7 +164,9 @@ export function resourceErrors(resources: Resources) {
       /^-|\.\.|\.$/.test(git.branch) ||
       git.branch
         .split("/")
-        .some((part) => !/^[\p{L}\p{N}_.+-]+$/u.test(part) || part.startsWith(".") || part.endsWith(".lock"))
+        .some(
+          (part) => !/^[\p{L}\p{N}_.+-]+$/u.test(part) || part.startsWith(".") || part.endsWith(".lock"),
+        )
     )
       return "请填写有效的 Git 分支名称。"
   }
@@ -177,7 +186,9 @@ export async function readText(file: File) {
 }
 
 export async function readSkill(input: File[]): Promise<Skill> {
-  const files = input.filter((file) => !file.webkitRelativePath.split("/").some((p) => p.startsWith(".")))
+  const files = input.filter(
+    (file) => !file.webkitRelativePath.split("/").some((p) => p.startsWith(".")),
+  )
   if (!files.length || files.length > 256) throw new Error("目录应包含 1 至 256 个文本文件。")
   const folder = files[0].webkitRelativePath.split("/")[0]
   const entries = await Promise.all(
@@ -185,7 +196,9 @@ export async function readSkill(input: File[]): Promise<Skill> {
       const path = file.webkitRelativePath.slice(folder.length + 1).normalize("NFC")
       if (
         !path ||
-        path.split("/").some((p) => !p.trim() || p !== p.trim() || !/^[\p{L}\p{M}\p{N} ._-]{1,128}$/u.test(p))
+        path
+          .split("/")
+          .some((p) => !p.trim() || p !== p.trim() || !/^[\p{L}\p{M}\p{N} ._-]{1,128}$/u.test(p))
       )
         throw new Error("文件路径不支持 " + path)
       return [path, await readText(file)] as const

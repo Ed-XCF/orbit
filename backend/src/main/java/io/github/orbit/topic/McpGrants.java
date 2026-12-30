@@ -1,7 +1,7 @@
 package io.github.orbit.topic;
 
 import io.github.orbit.TopicResources;
-import io.github.orbit.sandbox.SnapshotStore;
+import io.github.orbit.sandbox.ResourceStore;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -14,7 +14,7 @@ final class McpGrants {
 
   private record Binding(String endpoint, String helper, String filename, String content) {}
 
-  static String describe(TopicResources resources, SnapshotStore objects) {
+  static String describe(TopicResources resources, ResourceStore objects) {
     var helpers =
         resources.helpers().stream().collect(Collectors.toMap(TopicResources.Helper::id, h -> h));
     var grants = new ArrayList<String>();

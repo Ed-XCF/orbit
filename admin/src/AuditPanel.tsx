@@ -28,8 +28,16 @@ const actions: Record<string, string> = {
   SANDBOX_CREATE: "创建沙箱",
   SANDBOX_INIT: "初始化沙箱",
   SANDBOX_REUSE: "复用沙箱",
-  SANDBOX_STOP: "停止沙箱内任务",
+  SANDBOX_STOP_REQUEST: "请求回收沙箱",
+  SANDBOX_RECYCLE: "沙箱已回收",
+  SANDBOX_RESTORE: "重建沙箱",
+  SANDBOX_READY: "沙箱就绪",
   SANDBOX_DESTROY: "销毁沙箱",
+  USER_ACCESS: "用户授权变更",
+  TICKET_ISSUE: "签发连接票据",
+  TICKET_REDEEM: "核销连接票据",
+  TASK_CANCEL: "请求取消任务",
+  SANDBOX_CONFIRM_ABSENT: "确认实例不存在",
   TICKET_VERIFY: "换票身份核验",
   INPUT_CHECK: "输入检查",
   EXECUTION_CHECK: "执行检查",
@@ -71,9 +79,10 @@ const actors: Record<string, string> = {
   ADMIN: "管理员",
   IDENTITY: "身份服务",
 }
-const tabs = { TASK: "任务审计", CONFIG: "配置审计" }
+const tabs = { TASK: "任务审计", CONFIG: "配置审计", EVENTS: "全部事件" }
 type View = keyof typeof tabs
 const hints = {
+  EVENTS: "按时间查看控制面与沙箱事件。",
   TASK: "展开查看执行时间线或输入拦截详情。",
   CONFIG: "展开查看本次操作的配置变更。",
 }
@@ -202,13 +211,19 @@ const executionNames: Record<string, string> = {
   READ: "文件读取",
   WRITE: "文件写入",
 }
+function requestId(e: AuditEvent) {
+  const subrequest = e.detail.subrequest_id
+  return typeof subrequest === "string" && subrequest.trim() ? subrequest : e.request_id
+}
+
 function taskSteps(events: AuditEvent[]) {
   const requests = new Map<string, AuditEvent>()
   const paired = new Map<string, AuditEvent>()
   const merged = new Set<string>()
   for (const e of events) {
     if (e.action !== "TICKET_VERIFY") continue
-    const id = String(e.detail.subrequest_id ?? e.request_id)
+    const id = requestId(e)
+    if (!id) continue
     if (e.detail.phase === "REQUEST") requests.set(id, e)
     if (e.detail.phase === "DECISION") {
       const request = requests.get(id)
@@ -359,6 +374,9 @@ function Timeline({ api, view, id, task }: { task?: AuditEvent; api: Api; view: 
     new URLSearchParams({
       view,
       expand: "true",
+      ...(task?.session_id ? { sessionId: task.session_id } : {}),
+      ...(task?.sandbox_id ? { sandboxId: task.sandbox_id } : {}),
+      ...(task && !task.session_id && task.request_id ? { requestId: task.request_id } : {}),
       [view === "TASK" ? "runId" : "requestId"]: id,
       cursor,
     }).toString(),
@@ -517,8 +535,11 @@ export function AuditPanel({ api }: { api: Api }) {
                       .filter(
                         ([key]) =>
                           name !== "action" ||
+                          view === "EVENTS" ||
                           (view === "CONFIG") ===
-                            /^(TOPIC|DRAFT|CAPACITY|GUARD|RUNTIME|MCP|EXCHANGE|SKILL)_/.test(key),
+                            /^(TOPIC|DRAFT|CAPACITY|GUARD|RUNTIME|MCP|EXCHANGE|SKILL|USER|TEMPLATE)_/.test(
+                              key,
+                            ),
                       )
                       .map(([key, value]) => (
                         <option key={key} value={key}>
@@ -585,7 +606,7 @@ export function AuditPanel({ api }: { api: Api }) {
 }
 
 function AuditRow({ api, e, view }: { api: Api; e: AuditEvent; view: View }) {
-  const id = view === "TASK" ? e.run_id : String(e.detail.subrequest_id ?? e.request_id)
+  const id = view === "TASK" ? e.run_id : requestId(e)
   const [open, setOpen] = useState(false)
   return (
     <details
@@ -602,7 +623,7 @@ function AuditRow({ api, e, view }: { api: Api; e: AuditEvent; view: View }) {
         ) : (
           <>
             <Summary event={e} view={view} />
-            <code className="text-xs text-muted-foreground">{id}</code>
+            {id && <code className="text-xs text-muted-foreground">{id}</code>}
           </>
         )}
       </summary>
@@ -611,8 +632,7 @@ function AuditRow({ api, e, view }: { api: Api; e: AuditEvent; view: View }) {
           <Timeline api={api} view={view} id={id} task={view === "TASK" ? e : undefined} />
         ) : (
           <div className="audit-timeline grid gap-2 px-5 py-3 text-sm">
-            <p>输入检查未通过，未创建任务，未调用 Agent。</p>
-            <Details event={e} task={e} />
+            <Details event={e} />
           </div>
         ))}
     </details>

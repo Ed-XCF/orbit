@@ -1,4 +1,4 @@
-/** 会话、Run、绑定记录、事件交付与同事务审计。 */
+/** 会话、沙箱绑定、连接授权和任务查询。 */
 @ApplicationModule(allowedDependencies = {"audit", "topic", "guardrail", "sandbox"})
 package io.github.orbit.session;
 

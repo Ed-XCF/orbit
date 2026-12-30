@@ -57,7 +57,6 @@ spring:
         schema-initialization:
           enabled: true
 orbit:
-  service-token: ${ORBIT_SERVICE_TOKEN}
   s3:
     endpoint: ${ORBIT_S3_ENDPOINT}
     bucket: ${ORBIT_S3_BUCKET}
@@ -65,25 +64,5 @@ orbit:
     access-key: ${ORBIT_S3_ACCESS_KEY}
     secret-key: ${ORBIT_S3_SECRET_KEY}
     path-style: ${ORBIT_S3_PATH_STYLE:false}
-  worker-enabled: true
-  poll-ms: 250
-
----
-spring:
-  config:
-    activate:
-      on-profile: local
-  modulith:
-    events:
-      republish-outstanding-events-on-restart: true
-orbit:
-  platform-url: ${ORBIT_PLATFORM_URL}
-  platform-token: ${ORBIT_PLATFORM_TOKEN}
-  agent-url: ${ORBIT_AGENT_URL}
-  admin-token: ${ORBIT_ADMIN_TOKEN:}
-  agent-token: ${ORBIT_AGENT_TOKEN}
-  identity-token: ${ORBIT_IDENTITY_TOKEN}
-  idle-seconds: 1800
-  archive-seconds: 604800
-  max-active: 32
-  max-per-user: 4
+  internal-url: ${ORBIT_INTERNAL_URL:http://orbit:8080}
+  model: ${ORBIT_MODEL:}

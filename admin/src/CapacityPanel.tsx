@@ -6,9 +6,9 @@ import type { Capacity } from "./model"
 import { Dialog, Field } from "./ui"
 
 const fields = [
-  ["max_active", "全局并发上限", "所有主题的任务总数"],
-  ["max_per_user", "每用户并发上限", "同一用户跨主题的任务数"],
-  ["max_per_topic", "每主题并发上限", "单个主题的任务总数"],
+  ["max_active", "全局并发上限", "所有主题的沙箱总数"],
+  ["max_per_user", "每用户并发上限", "同一用户跨主题的沙箱数"],
+  ["max_per_topic", "每主题并发上限", "单个主题的沙箱总数"],
 ] as const
 
 type Props = {
@@ -29,7 +29,7 @@ export function CapacityPanel({ api, capacity, reload, notify }: Props) {
           </span>
           <div>
             <h1>并发上限</h1>
-            <p>任一上限达到后，暂停接收对应的新任务。同一会话始终串行执行。</p>
+            <p>达到上限后暂停创建或重建沙箱。复用运行中的沙箱沿用已占额度。</p>
           </div>
         </div>
         <Button variant="outline" onClick={() => edit(capacity)}>

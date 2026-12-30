@@ -164,7 +164,9 @@ export function TopicEditor({ images, registry, detail, live, api, reload, notif
             </dd>
             <dt>沙箱镜像</dt>
             <dd>{cfg.image}</dd>
-            <dt>并发任务上限</dt>
+            <dt>模型</dt>
+            <dd>{cfg.model || "部署默认模型"}</dd>
+            <dt>并发沙箱上限</dt>
             <dd>
               {cfg.max_active}
               <small>
@@ -262,7 +264,7 @@ export function TopicEditor({ images, registry, detail, live, api, reload, notif
         >
           <p>
             {enabled
-              ? "停用期间，业务系统无法使用本主题。正在执行的任务会在检查到停用状态时停止，历史数据仍会保留。"
+              ? "停用期间，业务系统无法使用本主题。已有沙箱到期后回收，历史数据仍会保留。"
               : !live?.relevance
                 ? "当前版本缺少提问相关性。请先配置并发布新版本。"
                 : "业务系统可再次使用本主题，生效版本为 v" + active + "。"}
@@ -282,7 +284,7 @@ function Limits({
 }) {
   return (
     <Field
-      label="并发任务上限"
+      label="并发沙箱上限"
       type="number"
       value={value.max_active || ""}
       required
@@ -377,6 +379,15 @@ function EditConfig({
       ) : mode === "settings" ? (
         <>
           <Field label="引擎" value="dsh-agent" disabled />
+          <Field
+            label="模型"
+            maxLength={128}
+            value={cfg.model ?? ""}
+            placeholder="部署默认模型"
+            pattern="[A-Za-z0-9_.\/\:\-]{0,128}"
+            onChange={(e) => update("model", e.target.value)}
+          />
+          <small>模型应用于新会话。恢复已有会话时沿用创建时的模型。</small>
           <label className="field">
             <span>沙箱镜像</span>
             <NativeSelect value={cfg.image} onChange={(e) => update("image", e.target.value)}>
@@ -446,7 +457,7 @@ function Publish({
             {!detail.topic.active_version
               ? "首次发布后自动启用主题，业务系统即可提交任务。"
               : enabled
-                ? "发布后新任务将使用此版本。收紧工具权限或执行护栏可能会中止正在执行的任务。"
+                ? "新建或重建的沙箱使用此版本，运行中的沙箱沿用原配置。"
                 : "发布后主题保持停用，可在运行设置中启用。"}
           </div>
           {!config.relevance?.scope.trim() && <Problem text="请先在主题护栏中配置提问相关性。" />}

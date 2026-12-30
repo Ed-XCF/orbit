@@ -1,57 +1,73 @@
 package io.github.orbit.session;
 
-import io.github.orbit.guardrail.Guardrails;
-import io.github.orbit.sandbox.PublishedObjects;
-import io.github.orbit.topic.MemorySource;
-import io.github.orbit.topic.TopicAccess;
-import io.github.orbit.topic.TopicAccess.Policy;
+import io.github.orbit.audit.AuditLog;
+import io.github.orbit.sandbox.ObjectKeys;
+import io.github.orbit.topic.MemoryPublisher;
 import java.io.IOException;
-import java.util.Optional;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
+@Profile("runtime")
+@Slf4j
 @RequiredArgsConstructor
-public class MemoryHistory implements MemorySource {
-  private final Optional<PublishedObjects> objects;
-  private final SessionService sessions;
-  private final TopicAccess topics;
-  private final Guardrails guards;
+class MemoryHistory {
+  private final TaskRecords records;
+  private final MemoryPublisher publisher;
+  private final JdbcClient db;
+  private String afterSession = "";
 
-  // Only this identifier goes into the event publication log.
-  public record Completed(String runId) implements MemorySource.Completed {}
-
-  @Override
-  public Optional<Preference> extract(String runId) {
-    var run = sessions.find(runId, false);
-    if (run.status() != Run.Status.COMPLETED
-        || run.delivery() == Run.Delivery.BLOCKED
-        || !run.inputText().matches("^(记住：|我偏好|我的工作习惯是|我的业务背景是).+")) return Optional.empty();
-    var s = sessions.session(run.sessionId(), false);
-    // Hold the topic rules through publication in the listener transaction.
-    var current = topics.lookup(s.topicId(), true);
-    String text = run.inputText().replaceFirst("^记住：", "").strip();
-    return current
-        .filter(policy -> safe(policy, text))
-        .map(policy -> new Preference(s.topicId(), s.userId(), text, sessions.context(s, run)));
+  // Revisit sessions in bounded batches so late completions are observed. A source key
+  // includes the entire generation and task path; publishing it more than once is harmless.
+  @Scheduled(
+      initialDelayString = "${orbit.memory-poll-ms:60000}",
+      fixedDelayString = "${orbit.memory-poll-ms:60000}")
+  void refresh() {
+    var sessions =
+        db.sql(
+                """
+                select session_id,topic_id,user_id,engine from orbit_session s
+                where session_id>? and exists(select 1 from orbit_sandbox b where b.session_id=s.session_id)
+                order by session_id limit 32
+                """)
+            .param(afterSession)
+            .query(SessionAccess.Session.class)
+            .list();
+    for (var s : sessions) {
+      try {
+        extract(s.directory());
+      } catch (IOException | RuntimeException failure) {
+        log.warn("Could not process memory for session {}", s.sessionId());
+      }
+    }
+    afterSession = sessions.size() < 32 ? "" : sessions.getLast().sessionId();
   }
 
-  String available(SessionService.Session session, Policy policy) throws IOException {
-    if (session.agentSessionId() != null || session.memoryVersion() == 0) return "";
-    String topic = session.topicId();
-    String user = session.userId();
-    long version = session.memoryVersion();
-    return objects.orElseThrow().memory(topics.publishedMemory(topic, user, version)).stream()
-        .filter(text -> safe(policy, text))
-        .collect(Collectors.joining("\n"));
-  }
-
-  private boolean safe(Policy policy, String text) {
-    return !text.isBlank()
-        && text.length() <= 128
-        && !policy.blocked(text)
-        && !policy.deniesInput(text)
-        && text.equals(guards.display(text, false));
+  void extract(ObjectKeys.Session directory) throws IOException {
+    String cursor = "";
+    do {
+      var page = records.messages(directory, cursor, 100);
+      for (var message : page.messages()) {
+        var source = records.preferenceSource(directory, message);
+        if (source.isEmpty()) continue;
+        var start = source.get();
+        var context =
+            new AuditLog.Context(
+                start.topicId(),
+                start.userId(),
+                start.sessionId(),
+                start.taskId(),
+                start.sandboxId(),
+                null,
+                null);
+        publisher.remember(
+            context, start.directory(), message.content().replaceFirst("^记住：", "").strip());
+      }
+      cursor = page.nextCursor();
+    } while (cursor != null);
   }
 }

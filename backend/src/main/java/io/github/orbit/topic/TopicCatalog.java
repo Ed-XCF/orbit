@@ -7,7 +7,7 @@ import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
 import io.github.orbit.TopicResources;
 import io.github.orbit.sandbox.ObjectKeys;
 import io.github.orbit.sandbox.PublishedObjects;
-import io.github.orbit.sandbox.SnapshotStore;
+import io.github.orbit.sandbox.ResourceStore;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -24,7 +24,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local")
+@Profile("runtime")
 @RequiredArgsConstructor
 class TopicCatalog {
   private final TopicRepository topics;
@@ -56,7 +56,7 @@ class TopicCatalog {
         "default", skills.length() <= 96 ? skills : "默认技能", Map.of("SKILL.md", skills));
   }
 
-  private final SnapshotStore objects;
+  private final ResourceStore objects;
   private final PublishedObjects published;
   private final TopicAdministration administration;
   private final ExecutionPolicy.Codec policies;
@@ -128,6 +128,7 @@ class TopicCatalog {
       @NotBlank @Size(max = 96) String name,
       @NotNull @Size(max = 512) String description,
       @NotBlank @Size(max = 256) String image,
+      @jakarta.validation.constraints.Pattern(regexp = "[A-Za-z0-9_./:-]{0,128}") String model,
       @NotNull @Valid TopicResources resources,
       @NotNull @Size(max = 256) String denyInput,
       @NotNull @Size(max = 256) String denyOutput,
@@ -139,6 +140,7 @@ class TopicCatalog {
       String name,
       String description,
       String image,
+      String model,
       String resourcesId,
       String skills,
       String audience,
@@ -191,6 +193,7 @@ class TopicCatalog {
         r.name(),
         r.description(),
         r.image(),
+        r.model(),
         resources,
         r.denyInput(),
         r.denyOutput(),

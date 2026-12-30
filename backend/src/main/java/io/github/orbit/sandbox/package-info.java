@@ -1,4 +1,4 @@
-/** 沙箱实例操作、引擎通信、文件快照与恢复。 */
+/** 沙箱云平台与对象存储。 */
 @ApplicationModule(allowedDependencies = {})
 package io.github.orbit.sandbox;
 

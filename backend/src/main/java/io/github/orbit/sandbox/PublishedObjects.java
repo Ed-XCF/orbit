@@ -15,7 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 @Profile("runtime")
 @RequiredArgsConstructor
 public class PublishedObjects {
-  private final SnapshotStore objects;
+  private final ResourceStore objects;
   private final ObjectMapper mapper;
 
   private record Mcp(List<TopicResources.Server> servers, List<TopicResources.Helper> helpers) {}

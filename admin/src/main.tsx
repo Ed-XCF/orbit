@@ -1,31 +1,24 @@
 import { Textarea } from "@/components/ui/textarea"
-import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
-  ArrowRight,
   ClipboardList,
   BookOpen,
   ChevronRight,
   CircleHelp,
-  Eye,
-  EyeOff,
-  KeyRound,
   Layers,
   LoaderCircle,
-  LogOut,
   Menu,
   Waypoints,
   PanelLeft,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Gauge,
   UserRound,
   X,
 } from "lucide-react"
-import { apiFor, type Api } from "./api"
+import { apiFor } from "./api"
 import {
   newConfiguration,
   type Registry,
@@ -53,96 +46,8 @@ import { McpPanel } from "./McpPanel"
 import { AuditPanel } from "./AuditPanel"
 import "./styles.css"
 
-type Session = { api: Api; initial: Catalog }
-function App() {
-  const [session, login] = useState<Session | null>(null)
-  const [visible, setVisible] = useState(false)
-  const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  function logout(reason = "") {
-    login(null)
-    setError(reason)
-    setVisible(false)
-  }
-  if (session) return <Workspace {...session} logout={() => logout()} />
-  return (
-    <main className="login">
-      <section className="login-box">
-        <div className="poster">
-          <Brand />
-          <div className="sky" aria-hidden="true">
-            <div />
-            <div />
-            <div />
-            <div />
-            <span />
-          </div>
-          <div className="poster-copy">
-            <h1>主题与资源管理</h1>
-            <p>为企业团队配置 Agent 工作环境</p>
-          </div>
-        </div>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const token = String(new FormData(e.currentTarget).get("token")).trim()
-            setBusy(true)
-            setError("")
-            try {
-              const api = apiFor(token, () => logout("管理员令牌已失效，请重新登录。"))
-              login({ api, initial: await api.list() })
-            } catch (e) {
-              setError(message(e))
-            } finally {
-              setBusy(false)
-            }
-          }}
-        >
-          <span className="key">
-            <KeyRound size={24} />
-          </span>
-          <h2>管理员登录</h2>
-          <p>使用当前 Orbit 实例的管理员令牌登录。</p>
-          <label htmlFor="token">管理员令牌</label>
-          <div className="password">
-            <Input
-              className="h-11 pr-11"
-              id="token"
-              name="token"
-              type={visible ? "text" : "password"}
-              placeholder="输入 ORBIT_ADMIN_TOKEN"
-              required
-              autoFocus
-              autoComplete="off"
-            />
-            <button
-              className="icon"
-              type="button"
-              onClick={() => setVisible(!visible)}
-              aria-label={visible ? "隐藏令牌" : "显示令牌"}
-            >
-              {visible ? <EyeOff /> : <Eye />}
-            </button>
-          </div>
-          {error && <Problem text={error} />}
-          <Button size="lg" className="enter h-11" disabled={busy}>
-            {busy ? (
-              <LoaderCircle className="spinner" />
-            ) : (
-              <>
-                进入控制台 <ArrowRight size={17} />
-              </>
-            )}
-          </Button>
-          <small>
-            <ShieldCheck size={15} />
-            令牌仅保存在当前页面，刷新后需重新登录。
-          </small>
-        </form>
-      </section>
-    </main>
-  )
-}
+import { RuntimePanel } from "./RuntimePanel"
+const api = apiFor()
 
 type Page = {
   registry: Registry
@@ -151,7 +56,7 @@ type Page = {
   detail?: View
   live: Config | null
 }
-function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
+function App() {
   const [page, setPage] = useState<Page>()
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
@@ -162,10 +67,7 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
   const [notice, show] = useState("")
   const timer = useRef<number>(0)
   const request = useRef(0)
-  const defaultTopic = initial.topics[0]
-  const [route, go] = useState(
-    () => location.hash || (defaultTopic ? "#topics/" + defaultTopic.topic_id : "#topics"),
-  )
+  const [route, go] = useState(() => location.hash || "#topics")
   function notify(text: string) {
     show(text)
     clearTimeout(timer.current)
@@ -211,9 +113,10 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
   }, [])
   const current = page?.detail?.topic
   const mcp = route === "#mcp"
+  const runtime = route === "#runtime"
   const auditing = route === "#audit"
   const limitsPage = route === "#capacity"
-  const topics = page?.catalog.topics ?? initial.topics
+  const topics = page?.catalog.topics ?? []
   const found = topics.filter((t) =>
     (t.name + " " + t.topic_id).toLowerCase().includes(filter.trim().toLowerCase()),
   )
@@ -253,6 +156,10 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
             <Gauge />
             并发上限
           </a>
+          <a href="#runtime" onClick={() => toggle(false)} aria-current={runtime ? "page" : undefined}>
+            <Layers />
+            会话与沙箱
+          </a>
           <a href="#audit" onClick={() => toggle(false)} aria-current={auditing ? "page" : undefined}>
             <ClipboardList />
             审计中心
@@ -289,9 +196,6 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
           <div>
             系统管理员<small>Administrator</small>
           </div>
-          <button className="icon" onClick={logout} aria-label="退出登录" title="退出登录">
-            <LogOut />
-          </button>
         </div>
       </aside>
       <main>
@@ -308,7 +212,9 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
             <Menu />
           </button>
           <span className="divider" />
-          {mcp ? (
+          {runtime ? (
+            "会话与沙箱"
+          ) : mcp ? (
             "MCP 服务"
           ) : auditing ? (
             "审计中心"
@@ -352,6 +258,8 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
               <LoaderCircle className="spinner" />
               正在加载配置
             </div>
+          ) : runtime ? (
+            <RuntimePanel api={api} key={request.current} />
           ) : mcp ? (
             <McpPanel {...tools} registry={page.registry} />
           ) : auditing ? (
@@ -405,9 +313,9 @@ function Workspace({ api, initial, logout }: Session & { logout: () => void }) {
         </div>
       </main>
       {dialog === "guide" && <Guide close={() => popup(null)} />}
-      {dialog === "create" && (
+      {dialog === "create" && page && (
         <CreateTopic
-          image={(page?.catalog ?? initial).images[0]}
+          image={page.catalog.images[0]}
           close={() => popup(null)}
           save={async (id, config) => {
             await api.draft(id, config)

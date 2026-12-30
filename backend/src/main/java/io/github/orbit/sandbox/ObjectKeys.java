@@ -19,7 +19,7 @@ public final class ObjectKeys {
     return "topics/" + segment(topic) + "/resources/";
   }
 
-  static String resources(String topic, long version) {
+  public static String resources(String topic, long version) {
     return resources(topic) + version + "/";
   }
 
@@ -36,20 +36,20 @@ public final class ObjectKeys {
   }
 
   public record Session(String topicId, String userId, String sessionId) {
-    private String base() {
+    public String base() {
       return user(topicId, userId) + "sessions/" + segment(sessionId) + "/";
     }
 
-    String history() {
-      return base() + "history/";
+    public String messages() {
+      return base() + "messages/";
     }
 
-    String snapshots() {
-      return base() + "snapshots/";
+    public String generations() {
+      return base() + "generations/";
     }
 
-    public String events(String run) {
-      return base() + "events/" + segment(run) + "/";
+    public String tasks(long generation) {
+      return generations() + generation + "/tasks/";
     }
   }
 }

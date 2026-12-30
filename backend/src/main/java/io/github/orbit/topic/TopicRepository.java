@@ -30,9 +30,9 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Modifying
   @Query(
       """
-      insert into orbit_release(topic_id,version,image,skills,audience,deny_input,deny_output,max_active,
+      insert into orbit_release(topic_id,version,image,model,skills,audience,deny_input,deny_output,max_active,
        display_name,description,resources_id,mcp_grants,execution_json,relevance_json,created_at)
-      values(:topic,:version,:image,:skills,:audience,:input,:output,:maximum,
+      values(:topic,:version,:image,:model,:skills,:audience,:input,:output,:maximum,
        :name,:description,:resources,:mcp,:execution,:relevance,now())
       on conflict do nothing
       """)
@@ -40,6 +40,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
       String topic,
       long version,
       String image,
+      String model,
       String skills,
       String audience,
       String input,
@@ -116,7 +117,7 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
 
   @Query(
       """
-      select coalesce(display_name,topic_id) as name,description,image,resources_id,skills,audience,deny_input,
+      select coalesce(display_name,topic_id) as name,description,image,model,resources_id,skills,audience,deny_input,
         deny_output,max_active,execution_json,relevance_json from orbit_release where topic_id=:topic and version=:version
       """)
   Optional<TopicCatalog.Stored> release(String topic, long version);
@@ -150,6 +151,21 @@ interface TopicRepository extends Repository<TopicRepository.Topic, String> {
   @Query(
       "select coalesce(max(version),0) from orbit_memory where topic_id=:topic and user_id=:user")
   long memoryVersion(String topic, String user);
+
+  @Query(
+      """
+      select version from orbit_memory where topic_id=:topic and user_id=:user
+      and (cast(:before as bigint) is null or version < :before)
+      order by version desc limit 100
+      """)
+  List<Long> memoryVersions(String topic, String user, Long before);
+
+  @Query(
+      """
+      select exists(select 1 from orbit_memory
+        where topic_id=:topic and user_id=:user and version=:version)
+      """)
+  boolean published(String topic, String user, long version);
 
   @Query(
       """

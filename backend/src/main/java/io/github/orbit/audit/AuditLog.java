@@ -1,23 +1,47 @@
 package io.github.orbit.audit;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import io.github.orbit.ServiceExceptionControllerAdvice.ServiceException;
+import io.github.orbit.TimePrecision;
+import io.github.orbit.sandbox.ObjectKeys;
+import io.github.orbit.sandbox.ObjectStore;
+import java.io.IOException;
+import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
+@Slf4j
 @Service
+@Profile("runtime")
 @RequiredArgsConstructor
 public class AuditLog {
-  private final AuditRepository repository;
-  private final ObjectMapper json;
+  private static final String CONTROL = "audit/control/";
+  private static final Pattern HOOK =
+      Pattern.compile(
+          "topics/[^/]+/users/[^/]+/sessions/[^/]+/generations/([1-9][0-9]{0,18})/tasks/([A-Za-z0-9_-]{1,128})/audit/[^/]+[.]json");
+  private final ObjectStore store;
+  private final Clock clock;
+  private final JsonMapper json = new JsonMapper();
 
   public record Context(
       String topic,
@@ -30,10 +54,6 @@ public class AuditLog {
     public Context versions(long policyVersion) {
       return new Context(topic, user, session, run, box, policyVersion, request);
     }
-  }
-
-  public boolean hasExecutionDenial(String run) {
-    return repository.denied(run);
   }
 
   private static final Set<String> FIELDS =
@@ -53,7 +73,8 @@ public class AuditLog {
           "channel",
           "count",
           "enabled",
-          "version");
+          "version",
+          "generation");
 
   public void append(
       Context c, String actor, String action, String outcome, Enum<?> rule, Map<String, ?> detail) {
@@ -63,20 +84,45 @@ public class AuditLog {
     String current = MDC.get("requestId");
     String request = c.request() != null ? c.request() : current;
     if (current != null && !current.equals(request)) values.put("subrequest_id", current);
-    repository.append(
-        request == null ? UUID.randomUUID().toString() : request,
-        c.topic(),
-        c.user(),
-        c.session(),
-        c.run(),
-        c.box(),
-        actor.equals("AGENT") ? "SANDBOX" : "ORBIT",
-        actor,
-        action,
-        outcome,
-        rule == null ? null : rule.name(),
-        c.policy(),
-        json.writeValueAsString(values));
+    var now = clock.instant();
+    var event =
+        new Event(
+            UUID.randomUUID().toString(),
+            request == null ? UUID.randomUUID().toString() : request,
+            c.topic(),
+            c.user(),
+            c.session(),
+            c.run(),
+            c.box(),
+            null,
+            actor.equals("AGENT") ? "SANDBOX" : "ORBIT",
+            actor,
+            action,
+            outcome,
+            rule == null ? null : rule.name(),
+            c.policy(),
+            json.valueToTree(values),
+            now,
+            now);
+    if ("SUCCESS".equals(outcome) && TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              write(event);
+            }
+          });
+    } else write(event);
+  }
+
+  private void write(Event event) {
+    try {
+      store.putOnce(
+          CONTROL + event.occurredAt().toEpochMilli() + "-" + event.eventId() + ".json",
+          json.writeValueAsBytes(event));
+    } catch (IOException failure) {
+      log.warn("Could not write audit event {}", event.eventId());
+    }
   }
 
   public void configuration(String topic, Long version, String action, Map<String, ?> detail) {
@@ -120,8 +166,9 @@ public class AuditLog {
       String topicId,
       String userId,
       String sessionId,
-      String runId,
+      @JsonAlias("taskId") String runId,
       String sandboxId,
+      Long generation,
       String source,
       String actor,
       String action,
@@ -130,70 +177,147 @@ public class AuditLog {
       Long policyVersion,
       JsonNode detail,
       Instant occurredAt,
-      Instant createdAt) {}
+      Instant createdAt) {
+    public Event {
+      if (occurredAt != null) occurredAt = TimePrecision.canonical(occurredAt);
+      if (createdAt != null) createdAt = TimePrecision.canonical(createdAt);
+      if (detail == null || detail.isNull()) detail = JsonNodeFactory.instance.objectNode();
+    }
+
+    boolean boundTask() {
+      return runId != null
+          && !runId.isBlank()
+          && sessionId != null
+          && !sessionId.isBlank()
+          && sandboxId != null
+          && !sandboxId.isBlank();
+    }
+  }
+
+  private record TaskKey(String sessionId, String sandboxId, String taskId) {}
 
   public record Page(List<Event> events, String nextCursor) {}
 
-  public Page forUser(String user, String run, String request, String cursor) {
-    return search(
+  public Page forTask(Context task, String directory, String cursor) {
+    var filter =
         new Filter(
+            task.topic(),
+            task.user(),
+            task.session(),
+            task.run(),
             null,
-            Objects.requireNonNull(user),
-            null,
-            run,
-            request,
-            null,
+            task.box(),
             null,
             null,
             null,
             null,
             null,
             View.EVENTS,
-            false),
-        true,
-        cursor);
+            true);
+    return search(filter, true, cursor, directory + "audit/");
   }
 
   Page search(Filter f, boolean ascending, String cursor) {
-    long position =
+    return search(f, ascending, cursor, "topics/");
+  }
+
+  private Page search(Filter filter, boolean ascending, String cursor, String hooks) {
+    var events = new ArrayList<Event>();
+    try {
+      collect(events, filter, CONTROL);
+      if (filter.view() != View.CONFIG) collect(events, filter, hooks);
+    } catch (IOException failure) {
+      throw new ServiceException(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+    var order = Comparator.comparing(Event::occurredAt).thenComparing(Event::eventId);
+    var direction = ascending ? order : order.reversed();
+    // Resolve against immutable events before a newer event replaces the group representative.
+    Event boundary =
         cursor.isEmpty()
-            ? 0
-            : repository
-                .position(cursor)
-                .orElseThrow(
-                    () ->
-                        new io.github.orbit.ServiceExceptionControllerAdvice.ServiceException(
-                            org.springframework.http.HttpStatus.UNPROCESSABLE_CONTENT));
-    var rows =
-        repository.search(
-            f,
-            f.view().name(),
-            f.view() != View.EVENTS && !Boolean.TRUE.equals(f.expand()),
-            ascending,
-            position);
-    var events =
-        rows.stream()
-            .limit(100)
-            .map(
-                e ->
-                    new Event(
-                        e.eventId(),
-                        e.requestId(),
-                        e.topicId(),
-                        e.userId(),
-                        e.sessionId(),
-                        e.runId(),
-                        e.sandboxId(),
-                        e.source(),
-                        e.actor(),
-                        e.action(),
-                        e.outcome(),
-                        e.rule(),
-                        e.policyVersion(),
-                        json.readTree(e.detail()),
-                        e.occurredAt(),
-                        e.createdAt()))
-            .toList();
-    return new Page(events, rows.size() > 100 ? events.getLast().eventId() : null);
+            ? null
+            : events.stream()
+                .filter(e -> cursor.equals(e.eventId()))
+                .findFirst()
+                .orElseThrow(() -> new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT));
+    events.sort(direction);
+    if (!Boolean.TRUE.equals(filter.expand())) {
+      if (filter.view() == View.TASK) {
+        var tasks = new HashSet<TaskKey>();
+        events.removeIf(e -> !tasks.add(new TaskKey(e.sessionId(), e.sandboxId(), e.runId())));
+      } else if (filter.view() == View.CONFIG) {
+        var requests = new HashSet<String>();
+        events.removeIf(e -> !requests.add(request(e)));
+      }
+    }
+    if (boundary != null) events.removeIf(e -> direction.compare(e, boundary) <= 0);
+    int end = Math.min(100, events.size());
+    return new Page(
+        List.copyOf(events.subList(0, end)),
+        end < events.size() ? events.get(end - 1).eventId() : null);
+  }
+
+  private void collect(List<Event> events, Filter filter, String prefix) throws IOException {
+    String after = null;
+    while (true) {
+      var keys = store.keys(prefix, after, 256);
+      for (String key : keys) {
+        if (prefix.equals(CONTROL) ? !key.endsWith(".json") : !HOOK.matcher(key).matches())
+          continue;
+        var data = store.get(key);
+        if (data == null) continue;
+        try {
+          var e = json.readValue(data, Event.class);
+          if (e == null || e.eventId() == null || e.occurredAt() == null || !matches(filter, e))
+            continue;
+          if (prefix.equals(CONTROL) || ownsHook(key, e)) events.add(e);
+        } catch (JacksonException malformed) {
+          log.warn("Skipping malformed audit record");
+        }
+      }
+      if (keys.size() < 256) return;
+      after = keys.getLast();
+    }
+  }
+
+  private static boolean ownsHook(String key, Event event) {
+    var path = HOOK.matcher(key);
+    if (!path.matches()
+        || event.topicId() == null
+        || event.userId() == null
+        || event.sessionId() == null
+        || !path.group(2).equals(event.runId())
+        || !"SANDBOX".equals(event.source())) return false;
+    var owner = new ObjectKeys.Session(event.topicId(), event.userId(), event.sessionId());
+    return key.startsWith(owner.generations())
+        && (event.generation() == null || path.group(1).equals(event.generation().toString()));
+  }
+
+  private static String request(Event e) {
+    return e.detail().hasNonNull("subrequest_id")
+        ? e.detail().get("subrequest_id").asString()
+        : e.requestId();
+  }
+
+  private static boolean matches(Filter f, Event e) {
+    return switch (f.view()) {
+          case TASK -> e.boundTask();
+          case CONFIG -> "ADMIN".equals(e.actor()) && e.runId() == null;
+          case EVENTS -> true;
+        }
+        && accepts(f.topicId(), e.topicId())
+        && accepts(f.userId(), e.userId())
+        && accepts(f.sessionId(), e.sessionId())
+        && accepts(f.runId(), e.runId())
+        && (accepts(f.requestId(), e.requestId()) || accepts(f.requestId(), request(e)))
+        && accepts(f.sandboxId(), e.sandboxId())
+        && accepts(f.actor(), e.actor())
+        && accepts(f.action(), e.action())
+        && accepts(f.outcome(), e.outcome())
+        && (f.since() == null || !e.occurredAt().isBefore(f.since()))
+        && (f.until() == null || e.occurredAt().isBefore(f.until()));
+  }
+
+  private static boolean accepts(String filter, String value) {
+    return filter == null || filter.equals(value);
   }
 }

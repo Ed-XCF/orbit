@@ -25,14 +25,9 @@ try {
     await page.getByRole("button", { name: new RegExp("^" + name + " [^0-9]") }).click()
   }
   const save = () => submit("保存草稿")
-  const login = async () => {
-    await input("管理员令牌").fill(process.env.ORBIT_ADMIN_TOKEN)
-    await click("进入控制台")
-  }
   const response = await page.goto(process.env.ORBIT_URL + "/admin/#topics/finance")
   assert.equal(response.status(), 200)
   assert.match(response.headers()["content-security-policy"], /frame-ancestors 'none'/)
-  await login()
   await text("核对发票")
   assert.deepEqual(await page.locator("nav.tabs button").allTextContents(), [
     "资源配置",
@@ -62,7 +57,6 @@ try {
   await text("核对模板.xlsx")
   await save()
   await page.reload()
-  await login()
   await text("核对模板.xlsx")
   await click("管理初始文件")
   await input("初始文件来源").selectOption("git")
@@ -71,7 +65,6 @@ try {
   await input("分支名称").fill("release/v1")
   await save()
   await page.reload()
-  await login()
   const initialFiles = page.getByRole("region", { name: "初始文件" })
   await initialFiles.getByText("team/docs", { exact: true }).waitFor()
   await initialFiles.getByText("release/v1", { exact: true }).waitFor()
@@ -162,7 +155,6 @@ try {
   await save()
   await text("身份服务")
   await page.reload()
-  await login()
   await text("采购核验")
   await click("编辑 发票查询服务")
   await click("选择允许的工具")
@@ -177,7 +169,7 @@ try {
   await text("合同身份服务")
   await click("运行设置")
   await click("编辑设置")
-  await input("并发任务上限").fill("4")
+  await input("并发沙箱上限").fill("4")
   await save()
   await click("主题护栏")
   await text("执行护栏")
@@ -289,7 +281,6 @@ try {
   await input("每主题并发上限").fill("24")
   await submit("保存")
   await page.reload()
-  await login()
   await page.locator(".limits dd").first().waitFor()
   assert.deepEqual(await page.locator(".limits dd").allTextContents(), ["36", "6", "24"])
   await page.getByRole("link", { name: "采购管理" }).click()
@@ -298,7 +289,7 @@ try {
   const denied = page.locator("summary").filter({ hasText: "rejected-demo" })
   await denied.click()
   assert.match(await denied.innerText(), /输入拦截/)
-  await text("输入检查未通过，未创建任务，未调用 Agent。")
+  await text("任务未通过输入检查。")
   await denied.click()
   const blocked = page.locator("summary").filter({ hasText: "r_blocked" })
   await blocked.click()
@@ -363,11 +354,11 @@ try {
     true,
   )
   await click("展开菜单")
-  await click("退出登录")
-  await text("管理员登录")
+  await page.getByRole("link",{name:"会话与沙箱"}).click()
+  await text("沙箱实例")
   assert.deepEqual(errors, [])
   console.log(
-    "PASS: packaged UI, shared MCP program isolation, draft reload, execution tests, publish, rollback, capacity, mobile, logout",
+    "PASS: packaged UI, shared MCP program isolation, draft reload, execution tests, publish, rollback, capacity, mobile, sandboxes",
   )
 } finally {
   await browser.close()
